@@ -54,8 +54,9 @@ inline void report(const char* file, int line, const std::string& msg) {
 
 #define EXPECT_EQ(a, b)                                                               \
   do {                                                                                \
-    const auto& va_ = (a);                                                            \
-    const auto& vb_ = (b);                                                            \
+    /* copies, not references: `a` may be a member of a temporary that dies here */   \
+    const auto va_ = (a);                                                             \
+    const auto vb_ = (b);                                                             \
     if (!(va_ == vb_)) {                                                              \
       std::ostringstream os_;                                                         \
       os_ << #a " == " #b " (got " << va_ << " vs " << vb_ << ")";                    \

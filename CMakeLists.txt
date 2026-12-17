@@ -29,6 +29,7 @@ configure_file(src/llm/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/llm/ve
 
 add_library(llm
   src/llm/common.cpp
+  src/llm/gguf.cpp
 )
 target_include_directories(llm PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(llm PUBLIC llm_options)
@@ -42,9 +43,12 @@ if(LLM_BUILD_TESTS)
   add_executable(llm_tests
     tests/test_main.cpp
     tests/test_common.cpp
+    tests/test_gguf.cpp
   )
   target_link_libraries(llm_tests PRIVATE llm)
   add_test(NAME unit COMMAND llm_tests)
   add_test(NAME cli_version COMMAND llm_cli --version)
   set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "llm-engine ${PROJECT_VERSION}")
+  add_test(NAME cli_inspect_missing_file COMMAND llm_cli inspect /nonexistent/model.gguf)
+  set_tests_properties(cli_inspect_missing_file PROPERTIES WILL_FAIL TRUE)
 endif()

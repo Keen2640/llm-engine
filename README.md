@@ -5,7 +5,7 @@ loading, tokenizer, math kernels, KV cache, batching and serving, with no ML
 frameworks. The goal is to run a real open model (Qwen2.5-0.5B-Instruct)
 correctly first, then fast, measured against llama.cpp.
 
-**Status:** foundations in place (build, tests, CI). See [ROADMAP.md](ROADMAP.md)
+**Status:** foundations and the GGUF model-file reader are in (`llm inspect model.gguf`). See [ROADMAP.md](ROADMAP.md)
 for what's done and what's next, and [docs/ENGINEERING_LOG.md](docs/ENGINEERING_LOG.md)
 for decisions, bugs and measurements along the way.
 
@@ -18,6 +18,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/llm --version
+./build/llm inspect path/to/model.gguf   # metadata + tensor table
 ```
 
 Debug build with AddressSanitizer and UndefinedBehaviorSanitizer:

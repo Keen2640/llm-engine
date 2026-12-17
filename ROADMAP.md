@@ -12,7 +12,7 @@ measured in this repo with the command to reproduce it.
 - [x] Build system, error handling with checked size arithmetic, test harness, CLI, CI (GCC + Clang, ASan + UBSan)
 
 ## Phase 1: load a model
-- [ ] GGUF reader: mmap, header, metadata key/values, tensor infos, alignment; tested on synthetic GGUF files built in the tests, including truncated and corrupt files
+- [x] GGUF reader: mmap, header, metadata key/values, tensor infos, alignment; tested on synthetic GGUF files built in the tests, including truncated and corrupt files
 - [ ] Tensor and shape utilities with bounds-checked views over mapped memory
 - [ ] Reference ops: matmul, RMSNorm, RoPE, softmax, SiLU/SwiGLU; tested against NumPy
 - [ ] Byte-level BPE tokenizer (merges, special tokens); tested on fixtures
