@@ -1,0 +1,9 @@
+build*/
+.cache/
+compile_commands.json
+models/
+*.gguf
+*.safetensors
+__pycache__/
+.venv/
+.DS_Store
