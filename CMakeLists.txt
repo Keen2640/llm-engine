@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.20)
+project(llm_engine VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(LLM_WERROR "Treat warnings as errors" ON)
+option(LLM_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+option(LLM_BUILD_TESTS "Build the unit tests" ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# Warnings and sanitizers apply to everything this project builds.
+add_library(llm_options INTERFACE)
+target_compile_options(llm_options INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion)
+if(LLM_WERROR)
+  target_compile_options(llm_options INTERFACE -Werror)
+endif()
+if(LLM_SANITIZE)
+  target_compile_options(llm_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+  target_link_options(llm_options INTERFACE -fsanitize=address,undefined)
+endif()
+
+configure_file(src/llm/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/llm/version.h @ONLY)
+
+add_library(llm
+  src/llm/common.cpp
+  src/llm/gguf.cpp
+)
+target_include_directories(llm PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_link_libraries(llm PUBLIC llm_options)
+
+add_executable(llm_cli tools/llm_main.cpp)
+set_target_properties(llm_cli PROPERTIES OUTPUT_NAME llm)
+target_link_libraries(llm_cli PRIVATE llm)
+
+if(LLM_BUILD_TESTS)
+  enable_testing()
+  add_executable(llm_tests
+    tests/test_main.cpp
+    tests/test_common.cpp
+    tests/test_gguf.cpp
+  )
+  target_link_libraries(llm_tests PRIVATE llm)
+  add_test(NAME unit COMMAND llm_tests)
+  add_test(NAME cli_version COMMAND llm_cli --version)
+  set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "llm-engine ${PROJECT_VERSION}")
+  add_test(NAME cli_inspect_missing_file COMMAND llm_cli inspect /nonexistent/model.gguf)
+  set_tests_properties(cli_inspect_missing_file PROPERTIES WILL_FAIL TRUE)
+endif()

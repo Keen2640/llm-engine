@@ -1,0 +1,37 @@
+# Roadmap
+
+A from-scratch LLM inference engine in C++17: no ML frameworks in the engine.
+Test model: **Qwen2.5-0.5B-Instruct** (Apache-2.0, small enough for CPU work).
+Python/NumPy appear only in tests, as an independent reference.
+
+Each step lands as one pull request with unit tests, a ticked box here and a
+dated entry in `docs/ENGINEERING_LOG.md`. Every number in the README is
+measured in this repo with the command to reproduce it.
+
+## Foundations
+- [x] Build system, error handling with checked size arithmetic, test harness, CLI, CI (GCC + Clang, ASan + UBSan)
+
+## Phase 1: load a model
+- [x] GGUF reader: mmap, header, metadata key/values, tensor infos, alignment; tested on synthetic GGUF files built in the tests, including truncated and corrupt files
+- [ ] Tensor and shape utilities with bounds-checked views over mapped memory
+- [ ] Reference ops: matmul, RMSNorm, RoPE, softmax, SiLU/SwiGLU; tested against NumPy
+- [ ] Byte-level BPE tokenizer (merges, special tokens); tested on fixtures
+
+## Phase 2: generate text
+- [ ] Qwen2 forward pass on CPU with a KV cache; greedy decoding
+- [ ] Layer-by-layer correctness against a reference implementation (needs model weights from Hugging Face)
+
+## Phase 3: make it fast
+- [ ] SIMD (AVX2 / NEON) and cache-blocked matmul, benchmarked against the reference version
+- [ ] Q8_0 and Q4_0 quantization with dequantization inside the matmul; accuracy and speed numbers
+- [ ] Multithreading across rows/heads; scaling numbers
+- [ ] Benchmarks vs llama.cpp on the same machine: tokens/s, time to first token, memory
+
+## Phase 4: serve it
+- [ ] Paged KV cache (fixed-size blocks, block table)
+- [ ] Continuous batching scheduler
+- [ ] OpenAI-compatible streaming HTTP server
+
+## Phase 5: GPU and beyond
+- [ ] Metal kernels: matmul, fused attention, RMSNorm, RoPE (needs a Mac)
+- [ ] Speculative decoding with a draft model

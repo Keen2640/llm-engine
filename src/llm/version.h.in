@@ -1,0 +1,5 @@
+#pragma once
+
+namespace llm {
+inline constexpr const char* kVersion = "@PROJECT_VERSION@";
+}  // namespace llm
