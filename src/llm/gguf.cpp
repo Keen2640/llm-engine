@@ -158,7 +158,6 @@ std::string GGUFValue::to_string(std::size_t max_items) const {
 namespace {
 
 constexpr uint32_t kMagic = 0x46554747;  // "GGUF" read as a little-endian uint32
-constexpr uint32_t kMaxDims = 4;         // GGML_MAX_DIMS
 constexpr int kMaxArrayDepth = 2;        // arrays may nest one level (arrays of arrays)
 
 class Reader {
@@ -316,7 +315,7 @@ void GGUFFile::parse_all() {
     TensorInfo t;
     t.name = r.read_string("tensor name");
     const uint32_t n_dims = r.read<uint32_t>("tensor dims");
-    LLM_CHECK(n_dims >= 1 && n_dims <= kMaxDims, "tensor " + t.name + " has " + std::to_string(n_dims) + " dims");
+    LLM_CHECK(n_dims >= 1 && n_dims <= llm::kMaxDims, "tensor " + t.name + " has " + std::to_string(n_dims) + " dims");
     std::size_t n_elements = 1;
     for (uint32_t d = 0; d < n_dims; ++d) {
       const uint64_t dim = r.read<uint64_t>("tensor shape");
@@ -357,6 +356,24 @@ const GGUFValue& GGUFFile::get(const std::string& key) const {
   const GGUFValue* v = find(key);
   if (!v) throw Error("missing metadata key " + key);
   return *v;
+}
+
+Shape shape_of(const TensorInfo& t) {
+  std::vector<std::size_t> dims(t.shape.begin(), t.shape.end());
+  return Shape(dims);
+}
+
+TensorView<const float> f32_view(const TensorInfo& t) {
+  LLM_CHECK(t.type == TensorType::F32, "tensor " + t.name + " is " + type_traits(t.type).name + ", not F32");
+  LLM_CHECK(reinterpret_cast<std::uintptr_t>(t.data) % alignof(float) == 0, "tensor " + t.name + " is misaligned");
+  return TensorView<const float>(reinterpret_cast<const float*>(t.data), shape_of(t), t.n_bytes / sizeof(float));
+}
+
+TensorView<const uint16_t> half_view(const TensorInfo& t) {
+  LLM_CHECK(t.type == TensorType::F16 || t.type == TensorType::BF16,
+            "tensor " + t.name + " is " + type_traits(t.type).name + ", not F16/BF16");
+  LLM_CHECK(reinterpret_cast<std::uintptr_t>(t.data) % alignof(uint16_t) == 0, "tensor " + t.name + " is misaligned");
+  return TensorView<const uint16_t>(reinterpret_cast<const uint16_t*>(t.data), shape_of(t), t.n_bytes / 2);
 }
 
 const TensorInfo* GGUFFile::find_tensor(const std::string& name) const {

@@ -30,6 +30,7 @@ configure_file(src/llm/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/llm/ve
 add_library(llm
   src/llm/common.cpp
   src/llm/gguf.cpp
+  src/llm/tensor.cpp
 )
 target_include_directories(llm PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(llm PUBLIC llm_options)
@@ -44,6 +45,7 @@ if(LLM_BUILD_TESTS)
     tests/test_main.cpp
     tests/test_common.cpp
     tests/test_gguf.cpp
+    tests/test_tensor.cpp
   )
   target_link_libraries(llm_tests PRIVATE llm)
   add_test(NAME unit COMMAND llm_tests)

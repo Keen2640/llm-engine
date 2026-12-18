@@ -66,3 +66,42 @@ Debug + ASan/UBSan (15 unit tests + 2 CLI tests).
 ```bash
 cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLLM_SANITIZE=ON && cmake --build build-asan && ctest --test-dir build-asan
 ```
+
+## 2026-12-18: tensor views and half precision
+
+**What:** `llm::Shape` (rank 1-4, ggml order, overflow-checked element
+count), `TensorView<T>` (non-owning, strided, bounds-checked `at()`, `row()`,
+`slice()`, `reshape()`, implicit mutable-to-const conversion), an owning
+`Tensor` for activations, and FP16/BF16 to FP32 conversion. The GGUF reader
+gains `f32_view()` / `half_view()`, so an F32 weight in a mapped model file
+becomes a bounds-checked view with no copy.
+
+**Design choice: checks at the edges, not in the inner loop.** `at()` checks
+every index and is for tests and setup code. Kernels validate shapes once and
+then walk raw pointers from `row()`, so bounds checking costs nothing per
+element. Views carry strides so `slice()` can express "columns 1-2 of every
+row" without copying; `reshape()` refuses non-contiguous views instead of
+silently reading the wrong elements.
+
+**Half precision tested exhaustively, not by examples:**
+- all 65,536 FP16 bit patterns decode to exactly the value an independent
+  arithmetic decoder (in double) gives, sign of zero included;
+- every non-NaN FP16 value survives FP16 -> FP32 -> FP16 unchanged;
+- for every pair of adjacent positive halves, the exact midpoint rounds to the
+  even one and the floats just below and above it round down and up (about
+  92k checks of round-to-nearest-even);
+- edge cases: 65520 rounds to infinity (a tie with an even neighbor that
+  overflows), the 2^-25 tie rounds to zero, NaN stays NaN.
+
+**Hit along the way:**
+- `kMaxDims` was defined both in the GGUF reader and the new header. The
+  compiler caught the ambiguity; there's now one definition.
+- `EXPECT_THROW((Shape{}), ...)` failed because `Shape{}` is
+  value-initialization, which calls the default constructor, not the
+  initializer-list one (a well-known C++ brace-init rule). The empty default
+  state is intended, for empty views; the test now checks an explicit
+  rank-0 vector instead.
+
+**Verified:** 25 unit tests + 2 CLI tests pass in GCC Release, GCC Debug +
+ASan/UBSan and Clang Debug + ASan/UBSan. The exhaustive half-precision tests
+take about 3 ms (`./build/llm_tests fp`).
