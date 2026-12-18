@@ -88,8 +88,8 @@ silently reading the wrong elements.
   arithmetic decoder (in double) gives, sign of zero included;
 - every non-NaN FP16 value survives FP16 -> FP32 -> FP16 unchanged;
 - for every pair of adjacent positive halves, the exact midpoint rounds to the
-  even one and the floats just below and above it round down and up (about
-  92k checks of round-to-nearest-even);
+  even one and the floats just below and above it round down and up
+  (31,743 pairs x 3 = 95,229 checks of round-to-nearest-even);
 - edge cases: 65520 rounds to infinity (a tie with an even neighbor that
   overflows), the 2^-25 tie rounds to zero, NaN stays NaN.
 
