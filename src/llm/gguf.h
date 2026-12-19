@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "llm/tensor.h"
+
 namespace llm {
 
 // Metadata value types (gguf_type).
@@ -67,6 +69,14 @@ struct TensorInfo {
   std::size_t n_bytes = 0;
   const uint8_t* data = nullptr;  // points into the mapped file
 };
+
+// Shape of a GGUF tensor as an llm::Shape (same ggml dimension order).
+Shape shape_of(const TensorInfo& t);
+// Zero-copy, bounds-checked float view of an F32 tensor; throws for other types
+// or if the mapped data is not 4-byte aligned.
+TensorView<const float> f32_view(const TensorInfo& t);
+// Raw 16-bit view of an F16 or BF16 tensor (convert rows with fp16_to_fp32_row / bf16_to_fp32_row).
+TensorView<const uint16_t> half_view(const TensorInfo& t);
 
 class MappedFile;  // RAII mmap of a whole file
 
