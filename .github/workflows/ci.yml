@@ -31,3 +31,14 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  reference-fixtures:
+    # The C++ ops tests compare against tests/fixtures/ops.bin; check it still matches a fresh NumPy run.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "numpy==2.2.6"
+      - run: python tests/ref/gen_ops.py --check

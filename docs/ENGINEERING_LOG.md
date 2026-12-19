@@ -105,3 +105,42 @@ silently reading the wrong elements.
 **Verified:** 25 unit tests + 2 CLI tests pass in GCC Release, GCC Debug +
 ASan/UBSan and Clang Debug + ASan/UBSan. The exhaustive half-precision tests
 take about 3 ms (`./build/llm_tests fp`).
+
+## 2026-12-19: reference ops vs NumPy
+
+**What:** float32 reference kernels in `src/llm/ops.{h,cpp}`: `matmul`
+(W {in, out} times a batch of tokens), `rms_norm`, `softmax` (stable:
+subtracts the row max), `silu`, `swiglu`, and `rope_neox` (rotary position
+embedding as Qwen2 uses it: element i rotates with element i + head_dim/2,
+theta = 1e6). Plain loops by design: these are the ground truth the fast
+SIMD/quantized kernels will be tested against later.
+
+**Independent reference:** `tests/ref/gen_ops.py` implements the same math in
+NumPy (in float64), RoPE written the Hugging Face way (`rotate_half` +
+concatenated cos/sin) rather than mirroring the C++ loop. It writes inputs and
+expected outputs to `tests/fixtures/ops.bin` (118 KB) so the C++ tests run
+without Python; a CI job re-runs NumPy and checks the committed fixtures
+still match (`python3 tests/ref/gen_ops.py --check`).
+
+**Measured agreement with NumPy** (max absolute error over all outputs):
+
+| op | max abs error |
+|---|---|
+| matmul 8→5, 3 tokens | 5.96e-08 |
+| matmul 96→64, 7 tokens | 1.19e-06 |
+| matmul 896→8, 2 tokens | 2.38e-06 |
+| rms_norm (d = 896) | 4.77e-07 |
+| softmax (incl. logits around ±600) | 3.73e-09 |
+| swiglu | 1.91e-06 |
+| rope (positions up to 4095) | 2.38e-07 |
+
+All are at float32 rounding level. Two choices that keep them there: RMSNorm
+accumulates the sum of squares in double (896 squares in float lose digits),
+and RoPE computes angles in double, since `4095 * inv_freq` in float would
+shift high positions.
+
+**Testing the tests:** with two classic bugs planted (RoPE pairing neighbors
+2i/2i+1 GPT-J style instead of i/i+d/2, and RMSNorm missing its square root),
+the NumPy comparison caught both: 3 tests failed. With the code restored, all
+32 unit tests pass in GCC Release, GCC Debug + ASan/UBSan and Clang Debug +
+ASan/UBSan.
