@@ -144,3 +144,53 @@ shift high positions.
 the NumPy comparison caught both: 3 tests failed. With the code restored, all
 32 unit tests pass in GCC Release, GCC Debug + ASan/UBSan and Clang Debug +
 ASan/UBSan.
+
+## 2026-12-20: byte-level BPE tokenizer (Phase 1 done)
+
+**What:** `llm::Tokenizer` loads a byte-level BPE vocabulary from GGUF
+metadata (`tokenizer.ggml.model = "gpt2"`, `.pre = "qwen2"`, `.tokens`,
+`.token_type`, `.merges`, the special-token ids), exactly the keys a real
+Qwen2 GGUF uses. Pipeline: split on special tokens (`<|im_start|>` etc.,
+longest match first), pre-tokenize with Qwen2's regex, map bytes to
+printable code points (GPT-2's table), then merge the lowest-ranked adjacent
+pair until none applies. `decode()` inverts it byte for byte; invalid UTF-8
+still encodes because every byte is a base token. New CLI: `llm tokenize`.
+
+**The pre-tokenizer is a hand-written scanner, not a regex library.**
+Qwen2's pattern has seven alternatives, and two of them only behave as they
+do because of backtracking: `\s*[\r\n]+` ends at the *last* newline inside a
+whitespace run, and `\s+(?!\S)` leaves the final space of a run for the next
+word (`"a  b"` -> `"a", " ", " b"`). Each alternative is implemented with a
+comment saying which regex behavior it reproduces. Contractions are
+case-insensitive, which includes `ſ` (U+017F), since it case-folds to `s`.
+
+**Unicode tables generated from the reference engine.** `\p{L}`, `\p{N}` and
+`\s` come from the same Python `regex` module the reference pre-tokenizer
+uses, written to `src/llm/unicode_data.inc` as sorted ranges and
+binary-searched. So "what is a letter" cannot drift between the two.
+
+**Reference and fixtures:** `tests/ref/gen_tokenizer.py` trains a 400-merge
+BPE on a fixed multilingual corpus, writes it as a GGUF file (loaded in C++
+through our own reader), and records ids and pre-tokenizer splits for 33
+cases: CJK, Devanagari, Arabic, Cyrillic, emoji with skin-tone modifiers,
+combining accents, NBSP / ideographic space, CRLF, tabs, digit runs, chat
+special tokens, control bytes. The C++ tokenizer matches every id and every
+split, and round-trips every case exactly. CI re-runs the generator and
+requires byte-identical output (pinned `regex==2026.11.23`).
+
+**A test that couldn't fail.** I planted two pre-tokenizer bugs to test the
+tests: dropping the `\s+(?!\S)` backtracking was caught, but dropping the
+`ſ` case-fold was *not*. My case `"ſ'ſ 'ſ"` never needed the rule (another
+alternative produces the same pieces). A new case, `"x'ſt"`, does: with the
+rule it splits `'ſ` | `t`, without it stays `'ſt`. Even then, the id
+comparison didn't fail, because with a small vocabulary different splits
+can produce identical ids when no merge crosses the boundary. So the
+reference now also records **pre-tokenizer splits**, compared on their own;
+both planted bugs are caught there.
+
+**Also caught:** a CLI test assumed "Hello world" is 2 tokens (true for real
+Qwen2, not for a 400-merge test vocabulary); the expected count now comes
+from the reference (8).
+
+**Verified:** 40 unit tests + 4 CLI tests pass in GCC Release, GCC Debug +
+ASan/UBSan and Clang Debug + ASan/UBSan.

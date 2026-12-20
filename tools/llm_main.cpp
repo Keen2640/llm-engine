@@ -1,6 +1,7 @@
 // Command-line entry point.
 //   llm --version
-//   llm inspect model.gguf     metadata and tensor table of a GGUF file
+//   llm inspect model.gguf          metadata and tensor table of a GGUF file
+//   llm tokenize model.gguf "text"  token ids and pieces
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -8,13 +9,14 @@
 #include <string>
 
 #include "llm/gguf.h"
+#include "llm/tokenizer.h"
 #include "llm/version.h"
 
 namespace {
 
 int usage() {
   std::printf("llm-engine %s: a from-scratch LLM inference engine\n\n", llm::kVersion);
-  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n");
+  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n  llm tokenize <model.gguf> <text>\n");
   return 2;
 }
 
@@ -42,6 +44,26 @@ int inspect(const char* path) {
   return 0;
 }
 
+int tokenize(const char* path, const std::string& text) {
+  const llm::GGUFFile f = llm::GGUFFile::open(path);
+  const llm::Tokenizer tok = llm::Tokenizer::from_gguf(f);
+  const auto ids = tok.encode(text);
+  std::printf("%zu tokens\n", ids.size());
+  for (auto id : ids) {
+    const std::string piece = tok.decode({id});
+    std::printf("  %6d  ", id);
+    for (char ch : piece) {  // show control characters visibly
+      const auto c = static_cast<unsigned char>(ch);
+      if (c == '\n') std::printf("\\n");
+      else if (c == '\t') std::printf("\\t");
+      else if (c < 0x20) std::printf("\\x%02x", c);
+      else std::printf("%c", c);
+    }
+    std::printf("\n");
+  }
+  return tok.decode(ids) == text ? 0 : 1;  // non-zero if the round trip ever fails
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -51,6 +73,7 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (argc == 3 && std::strcmp(argv[1], "inspect") == 0) return inspect(argv[2]);
+    if (argc == 4 && std::strcmp(argv[1], "tokenize") == 0) return tokenize(argv[2], argv[3]);
     return argc == 1 ? (usage(), 0) : usage();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

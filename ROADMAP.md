@@ -15,7 +15,7 @@ measured in this repo with the command to reproduce it.
 - [x] GGUF reader: mmap, header, metadata key/values, tensor infos, alignment; tested on synthetic GGUF files built in the tests, including truncated and corrupt files
 - [x] Tensor and shape utilities with bounds-checked views over mapped memory (+ exact FP16/BF16 conversion)
 - [x] Reference ops: matmul, RMSNorm, RoPE, softmax, SiLU/SwiGLU; tested against NumPy
-- [ ] Byte-level BPE tokenizer (merges, special tokens); tested on fixtures
+- [x] Byte-level BPE tokenizer (merges, special tokens); tested on fixtures
 
 ## Phase 2: generate text
 - [ ] Qwen2 forward pass on CPU with a KV cache; greedy decoding
