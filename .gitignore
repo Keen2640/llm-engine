@@ -7,3 +7,5 @@ models/
 __pycache__/
 .venv/
 .DS_Store
+# small synthetic test fixtures are tracked (real model files stay ignored)
+!tests/fixtures/*.gguf

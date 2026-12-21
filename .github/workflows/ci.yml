@@ -40,5 +40,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "numpy==2.2.6"
+      - run: pip install "numpy==2.2.6" "regex==2026.11.23"
       - run: python tests/ref/gen_ops.py --check
+      # Tokenizer fixtures and the generated Unicode tables (exact bytes; the regex
+      # version is pinned because its Unicode tables decide what counts as a letter)
+      - run: python tests/ref/gen_tokenizer.py --check
+      - run: python tests/ref/gen_qwen2.py --check

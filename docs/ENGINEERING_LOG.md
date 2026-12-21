@@ -144,3 +144,104 @@ shift high positions.
 the NumPy comparison caught both: 3 tests failed. With the code restored, all
 32 unit tests pass in GCC Release, GCC Debug + ASan/UBSan and Clang Debug +
 ASan/UBSan.
+
+## 2026-12-20: byte-level BPE tokenizer (Phase 1 done)
+
+**What:** `llm::Tokenizer` loads a byte-level BPE vocabulary from GGUF
+metadata (`tokenizer.ggml.model = "gpt2"`, `.pre = "qwen2"`, `.tokens`,
+`.token_type`, `.merges`, the special-token ids), exactly the keys a real
+Qwen2 GGUF uses. Pipeline: split on special tokens (`<|im_start|>` etc.,
+longest match first), pre-tokenize with Qwen2's regex, map bytes to
+printable code points (GPT-2's table), then merge the lowest-ranked adjacent
+pair until none applies. `decode()` inverts it byte for byte; invalid UTF-8
+still encodes because every byte is a base token. New CLI: `llm tokenize`.
+
+**The pre-tokenizer is a hand-written scanner, not a regex library.**
+Qwen2's pattern has seven alternatives, and two of them only behave as they
+do because of backtracking: `\s*[\r\n]+` ends at the *last* newline inside a
+whitespace run, and `\s+(?!\S)` leaves the final space of a run for the next
+word (`"a  b"` -> `"a", " ", " b"`). Each alternative is implemented with a
+comment saying which regex behavior it reproduces. Contractions are
+case-insensitive, which includes `ſ` (U+017F), since it case-folds to `s`.
+
+**Unicode tables generated from the reference engine.** `\p{L}`, `\p{N}` and
+`\s` come from the same Python `regex` module the reference pre-tokenizer
+uses, written to `src/llm/unicode_data.inc` as sorted ranges and
+binary-searched. So "what is a letter" cannot drift between the two.
+
+**Reference and fixtures:** `tests/ref/gen_tokenizer.py` trains a 400-merge
+BPE on a fixed multilingual corpus, writes it as a GGUF file (loaded in C++
+through our own reader), and records ids and pre-tokenizer splits for 33
+cases: CJK, Devanagari, Arabic, Cyrillic, emoji with skin-tone modifiers,
+combining accents, NBSP / ideographic space, CRLF, tabs, digit runs, chat
+special tokens, control bytes. The C++ tokenizer matches every id and every
+split, and round-trips every case exactly. CI re-runs the generator and
+requires byte-identical output (pinned `regex==2026.11.23`).
+
+**A test that couldn't fail.** I planted two pre-tokenizer bugs to test the
+tests: dropping the `\s+(?!\S)` backtracking was caught, but dropping the
+`ſ` case-fold was *not*. My case `"ſ'ſ 'ſ"` never needed the rule (another
+alternative produces the same pieces). A new case, `"x'ſt"`, does: with the
+rule it splits `'ſ` | `t`, without it stays `'ſt`. Even then, the id
+comparison didn't fail, because with a small vocabulary different splits
+can produce identical ids when no merge crosses the boundary. So the
+reference now also records **pre-tokenizer splits**, compared on their own;
+both planted bugs are caught there.
+
+**Also caught:** a CLI test assumed "Hello world" is 2 tokens (true for real
+Qwen2, not for a 400-merge test vocabulary); the expected count now comes
+from the reference (8).
+
+**Verified:** 40 unit tests + 4 CLI tests pass in GCC Release, GCC Debug +
+ASan/UBSan and Clang Debug + ASan/UBSan.
+
+## 2026-12-21: Qwen2 forward pass, KV cache, greedy decoding
+
+**What:** `llm::Qwen2Model` loads a Qwen2 GGUF (config from `qwen2.*`
+metadata, weights by llama.cpp's tensor names, F16/BF16 converted to float32
+on load) and runs the transformer: RMSNorm, Q/K/V projections with biases,
+RoPE, grouped-query causal attention, output projection, SwiGLU feed-forward,
+final norm, and logits through the tied token embedding when there's no
+`output.weight` (as in Qwen2.5-0.5B). `KVCache` stores each layer's keys and
+values per position, so decoding a new token attends to the cache instead of
+recomputing the prefix. `generate_greedy()` and the new `llm generate` CLI.
+
+**Testing without the real weights (yet):** `tests/ref/gen_qwen2.py` builds a
+tiny random Qwen2 with the real architecture (2 layers, d = 64, 4 query heads
+sharing 2 KV heads, Q/K/V biases, tied embeddings, F16 feed-forward weights)
+in a real GGUF file that also carries the tokenizer, and runs an independent
+NumPy forward pass written from the Hugging Face Qwen2 code (float64,
+`np.repeat` for GQA, an explicit causal mask, greedy decoding by full
+recompute, no cache).
+
+**Making the test able to fail:** the first random model just echoed its last
+input token 12 times (tied embeddings dominate when layer weights are
+small), which would hide cache and attention bugs. With layer weights scaled
+up, the 12-token continuation varies. Greedy decoding is fragile when the top
+two logits are close, so I measured the smallest top-2 gap over the 12
+steps: 0.085, against float32 differences around 1e-5, so a mismatch means a
+real bug, not rounding.
+
+**Results:** logits at all 8 prompt positions match NumPy within 1.27e-05
+(logits up to 13.5); prefilling 5 tokens and decoding the rest one at a time
+through the cache gives the same logits as one full pass; the 12 greedy
+tokens match exactly.
+
+**Planted bugs, all caught:**
+
+| bug | caught by |
+|---|---|
+| RoPE positions forget the cache offset (`pos = t`, not `start + t`) | KV-cache test, greedy test |
+| wrong GQA head mapping (`h % n_kv` instead of `h / group`) | all three model tests |
+| no causal mask | all three model tests |
+
+The RoPE offset bug passes a single full-prompt pass (the offset is 0 there)
+and only shows up once the cache is used, which is why the incremental test
+exists. My first GQA attempt didn't compile (`-Werror` on an unused
+variable), so the test run used the *previous* binary; I re-ran it with a
+build that succeeded before trusting the result.
+
+**Verified:** 46 unit tests + 5 CLI tests pass in GCC Release, GCC Debug +
+ASan/UBSan and Clang Debug + ASan/UBSan. No speed numbers yet: the only
+timings so far come from a tiny random model in debug builds, which say
+nothing about real performance.

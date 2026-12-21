@@ -1,20 +1,26 @@
 // Command-line entry point.
 //   llm --version
-//   llm inspect model.gguf     metadata and tensor table of a GGUF file
+//   llm inspect model.gguf          metadata and tensor table of a GGUF file
+//   llm tokenize model.gguf "text"  token ids and pieces
+//   llm generate model.gguf "prompt" [n]   greedy decoding, with prefill/decode timing
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <map>
 #include <string>
 
+#include <chrono>
+
 #include "llm/gguf.h"
+#include "llm/model.h"
+#include "llm/tokenizer.h"
 #include "llm/version.h"
 
 namespace {
 
 int usage() {
   std::printf("llm-engine %s: a from-scratch LLM inference engine\n\n", llm::kVersion);
-  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n");
+  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n  llm tokenize <model.gguf> <text>\n  llm generate <model.gguf> <prompt> [n_tokens=32]\n");
   return 2;
 }
 
@@ -42,6 +48,58 @@ int inspect(const char* path) {
   return 0;
 }
 
+int tokenize(const char* path, const std::string& text) {
+  const llm::GGUFFile f = llm::GGUFFile::open(path);
+  const llm::Tokenizer tok = llm::Tokenizer::from_gguf(f);
+  const auto ids = tok.encode(text);
+  std::printf("%zu tokens\n", ids.size());
+  for (auto id : ids) {
+    const std::string piece = tok.decode({id});
+    std::printf("  %6d  ", id);
+    for (char ch : piece) {  // show control characters visibly
+      const auto c = static_cast<unsigned char>(ch);
+      if (c == '\n') std::printf("\\n");
+      else if (c == '\t') std::printf("\\t");
+      else if (c < 0x20) std::printf("\\x%02x", c);
+      else std::printf("%c", c);
+    }
+    std::printf("\n");
+  }
+  return tok.decode(ids) == text ? 0 : 1;  // non-zero if the round trip ever fails
+}
+
+int generate(const char* path, const std::string& prompt, std::size_t n) {
+  using clock = std::chrono::steady_clock;
+  const llm::GGUFFile f = llm::GGUFFile::open(path);
+  const llm::Tokenizer tok = llm::Tokenizer::from_gguf(f);
+  const llm::Qwen2Model model = llm::Qwen2Model::load(f);
+  const auto& c = model.config();
+  std::fprintf(stderr, "qwen2: %zu layers, d=%zu, %zu heads (%zu kv), vocab %zu, %.1fM params\n", c.n_layer, c.d_model,
+               c.n_head, c.n_kv_head, c.vocab, double(model.n_params()) / 1e6);
+  const auto ids = tok.encode(prompt);
+  llm::KVCache cache(c, ids.size() + n);
+  const auto t0 = clock::now();
+  llm::Tensor logits = model.forward(ids, cache);
+  const auto t1 = clock::now();
+  std::vector<int32_t> out{llm::argmax(logits.view().row(ids.size() - 1), c.vocab)};
+  std::printf("%s", prompt.c_str());
+  std::printf("%s", tok.decode({out.back()}).c_str());
+  std::fflush(stdout);
+  while (out.size() < n && out.back() != tok.eos_id()) {
+    logits = model.forward({out.back()}, cache);
+    out.push_back(llm::argmax(logits.view().row(0), c.vocab));
+    std::printf("%s", tok.decode({out.back()}).c_str());
+    std::fflush(stdout);
+  }
+  const auto t2 = clock::now();
+  const double prefill = std::chrono::duration<double>(t1 - t0).count();
+  const double decode = std::chrono::duration<double>(t2 - t1).count();
+  std::fprintf(stderr, "\n\nprefill: %zu tokens in %.1f ms (%.1f tok/s)\ndecode:  %zu tokens in %.1f ms (%.1f tok/s)\n",
+               ids.size(), prefill * 1e3, double(ids.size()) / prefill, out.size() - 1, decode * 1e3,
+               out.size() > 1 ? double(out.size() - 1) / decode : 0.0);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -51,6 +109,9 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (argc == 3 && std::strcmp(argv[1], "inspect") == 0) return inspect(argv[2]);
+    if (argc == 4 && std::strcmp(argv[1], "tokenize") == 0) return tokenize(argv[2], argv[3]);
+    if ((argc == 4 || argc == 5) && std::strcmp(argv[1], "generate") == 0)
+      return generate(argv[2], argv[3], argc == 5 ? static_cast<std::size_t>(std::stoul(argv[4])) : 32);
     return argc == 1 ? (usage(), 0) : usage();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());
