@@ -5,7 +5,7 @@ loading, tokenizer, math kernels, KV cache, batching and serving, with no ML
 frameworks. The goal is to run a real open model (Qwen2.5-0.5B-Instruct)
 correctly first, then fast, measured against llama.cpp.
 
-**Status:** Phase 1 (load a model) is complete: GGUF reader, tensor views, reference math ops checked against NumPy, and the byte-level BPE tokenizer. Next: the Qwen2 forward pass. See [ROADMAP.md](ROADMAP.md)
+**Status:** loads GGUF models, tokenizes, and runs the Qwen2 transformer on the CPU with a KV cache and greedy decoding (`llm generate`). Verified on a tiny random Qwen2 against an independent NumPy implementation; next is checking against the real Qwen2.5-0.5B weights. See [ROADMAP.md](ROADMAP.md)
 for what's done and what's next, and [docs/ENGINEERING_LOG.md](docs/ENGINEERING_LOG.md)
 for decisions, bugs and measurements along the way.
 
@@ -20,6 +20,7 @@ ctest --test-dir build --output-on-failure
 ./build/llm --version
 ./build/llm inspect path/to/model.gguf   # metadata + tensor table
 ./build/llm tokenize path/to/model.gguf "Hello world"   # token ids and pieces
+./build/llm generate path/to/model.gguf "Once upon a time" 32   # greedy decoding
 ```
 
 Debug build with AddressSanitizer and UndefinedBehaviorSanitizer:

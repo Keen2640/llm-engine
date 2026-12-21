@@ -45,3 +45,4 @@ jobs:
       # Tokenizer fixtures and the generated Unicode tables (exact bytes; the regex
       # version is pinned because its Unicode tables decide what counts as a letter)
       - run: python tests/ref/gen_tokenizer.py --check
+      - run: python tests/ref/gen_qwen2.py --check

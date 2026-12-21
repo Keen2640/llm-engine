@@ -194,3 +194,54 @@ from the reference (8).
 
 **Verified:** 40 unit tests + 4 CLI tests pass in GCC Release, GCC Debug +
 ASan/UBSan and Clang Debug + ASan/UBSan.
+
+## 2026-12-21: Qwen2 forward pass, KV cache, greedy decoding
+
+**What:** `llm::Qwen2Model` loads a Qwen2 GGUF (config from `qwen2.*`
+metadata, weights by llama.cpp's tensor names, F16/BF16 converted to float32
+on load) and runs the transformer: RMSNorm, Q/K/V projections with biases,
+RoPE, grouped-query causal attention, output projection, SwiGLU feed-forward,
+final norm, and logits through the tied token embedding when there's no
+`output.weight` (as in Qwen2.5-0.5B). `KVCache` stores each layer's keys and
+values per position, so decoding a new token attends to the cache instead of
+recomputing the prefix. `generate_greedy()` and the new `llm generate` CLI.
+
+**Testing without the real weights (yet):** `tests/ref/gen_qwen2.py` builds a
+tiny random Qwen2 with the real architecture (2 layers, d = 64, 4 query heads
+sharing 2 KV heads, Q/K/V biases, tied embeddings, F16 feed-forward weights)
+in a real GGUF file that also carries the tokenizer, and runs an independent
+NumPy forward pass written from the Hugging Face Qwen2 code (float64,
+`np.repeat` for GQA, an explicit causal mask, greedy decoding by full
+recompute, no cache).
+
+**Making the test able to fail:** the first random model just echoed its last
+input token 12 times (tied embeddings dominate when layer weights are
+small), which would hide cache and attention bugs. With layer weights scaled
+up, the 12-token continuation varies. Greedy decoding is fragile when the top
+two logits are close, so I measured the smallest top-2 gap over the 12
+steps: 0.085, against float32 differences around 1e-5, so a mismatch means a
+real bug, not rounding.
+
+**Results:** logits at all 8 prompt positions match NumPy within 1.27e-05
+(logits up to 13.5); prefilling 5 tokens and decoding the rest one at a time
+through the cache gives the same logits as one full pass; the 12 greedy
+tokens match exactly.
+
+**Planted bugs, all caught:**
+
+| bug | caught by |
+|---|---|
+| RoPE positions forget the cache offset (`pos = t`, not `start + t`) | KV-cache test, greedy test |
+| wrong GQA head mapping (`h % n_kv` instead of `h / group`) | all three model tests |
+| no causal mask | all three model tests |
+
+The RoPE offset bug passes a single full-prompt pass (the offset is 0 there)
+and only shows up once the cache is used, which is why the incremental test
+exists. My first GQA attempt didn't compile (`-Werror` on an unused
+variable), so the test run used the *previous* binary; I re-ran it with a
+build that succeeded before trusting the result.
+
+**Verified:** 46 unit tests + 5 CLI tests pass in GCC Release, GCC Debug +
+ASan/UBSan and Clang Debug + ASan/UBSan. No speed numbers yet: the only
+timings so far come from a tiny random model in debug builds, which say
+nothing about real performance.

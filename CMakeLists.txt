@@ -33,6 +33,7 @@ add_library(llm
   src/llm/tensor.cpp
   src/llm/ops.cpp
   src/llm/tokenizer.cpp
+  src/llm/model.cpp
 )
 target_include_directories(llm PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(llm PUBLIC llm_options)
@@ -50,6 +51,7 @@ if(LLM_BUILD_TESTS)
     tests/test_tensor.cpp
     tests/test_ops.cpp
     tests/test_tokenizer.cpp
+    tests/test_model.cpp
   )
   target_link_libraries(llm_tests PRIVATE llm)
   target_compile_definitions(llm_tests PRIVATE LLM_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
@@ -59,5 +61,7 @@ if(LLM_BUILD_TESTS)
   add_test(NAME cli_inspect_missing_file COMMAND llm_cli inspect /nonexistent/model.gguf)
   set_tests_properties(cli_inspect_missing_file PROPERTIES WILL_FAIL TRUE)
   add_test(NAME cli_tokenize COMMAND llm_cli tokenize ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tokenizer.gguf "Hello world")
-  set_tests_properties(cli_tokenize PROPERTIES PASS_REGULAR_EXPRESSION "8 tokens")  # count from the Python reference (tokenizer_cases.txt)
+  set_tests_properties(cli_tokenize PROPERTIES PASS_REGULAR_EXPRESSION "8 tokens")
+  add_test(NAME cli_generate COMMAND llm_cli generate ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny_qwen2.gguf "Hello" 4)
+  set_tests_properties(cli_generate PROPERTIES PASS_REGULAR_EXPRESSION "decode: +3 tokens")  # count from the Python reference (tokenizer_cases.txt)
 endif()

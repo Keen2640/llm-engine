@@ -18,7 +18,7 @@ measured in this repo with the command to reproduce it.
 - [x] Byte-level BPE tokenizer (merges, special tokens); tested on fixtures
 
 ## Phase 2: generate text
-- [ ] Qwen2 forward pass on CPU with a KV cache; greedy decoding
+- [x] Qwen2 forward pass on CPU with a KV cache; greedy decoding (verified on a tiny random Qwen2 against NumPy)
 - [ ] Layer-by-layer correctness against a reference implementation (needs model weights from Hugging Face)
 
 ## Phase 3: make it fast
