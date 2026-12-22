@@ -330,3 +330,69 @@ ASan/UBSan and Clang Debug + ASan/UBSan.
 prefill at about 2 tok/s and decodes at 1.4-2.2 tok/s on this 4-core cloud
 VM, with all weights expanded to float32. Phase 3 (SIMD, quantization,
 threads) starts from here, and every speed-up must keep `check_qwen2.py` passing.
+
+## 2026-12-22 (second entry): AVX2 matmul, 3.4x faster decoding, 16x faster prefill
+
+**Goal:** first step of Phase 3. Make the matmul fast without giving up any of
+the correctness checks from this morning.
+
+**What I built** (`src/llm/matmul.cpp`): every output is a dot product of a
+contiguous W row and a contiguous token vector, so the kernel is about reuse
+and latency, not data layout.
+- *Register blocking:* each W row is loaded once per block of 4 tokens and fed
+  to 4 FMA accumulators, so 4 FMAs per W load instead of 1.
+- *Cache blocking:* W is walked in tiles of about 256 KiB of rows, which stay
+  in L2 while every token block passes over them.
+- *Decoding (1 token):* a matrix-vector product with 4 independent
+  accumulators per row, so FMAs don't wait on each other.
+- *Selection:* the AVX2 + FMA code is compiled with `target("avx2,fma")` and
+  chosen at run time with `__builtin_cpu_supports`, so the same binary still
+  runs on CPUs without AVX2. `LLM_MATMUL=reference` forces the old loop for
+  comparisons.
+
+**Tests:**
+- Every kernel is checked against the NumPy fixtures.
+- The SIMD kernel is checked against the reference loop on edge-case shapes:
+  widths that aren't a multiple of 8 or 32, token counts that aren't a
+  multiple of 4, one row, and a width of 70,000, where a cache tile holds a
+  single row. The bound is float32 rounding relative to Σ|wᵢxᵢ|.
+- Planted bug: dropping the 4-token kernel's scalar tail loop fails 436 checks.
+- `llm_bench 1` runs as a ctest in non-sanitizer builds, comparing kernels on
+  the real model's shapes.
+
+**Kernel speed** (`build/llm_bench 5`, single thread, Xeon @ 2.3 GHz,
+`results/matmul-avx2.json`):
+
+| shape (in × out) | 1 token | 64 tokens |
+|---|---|---|
+| 896 × 896 (attention q/o) | 4.3x, 13 GFLOP/s | 14.7x, 53 GFLOP/s |
+| 896 × 128 (attention k/v) | 11.7x, 49 GFLOP/s | 14.5x, 59 GFLOP/s |
+| 896 × 4864 (ffn gate/up) | 4.2x, 14 GFLOP/s | 14.2x, 44 GFLOP/s |
+| 4864 × 896 (ffn down) | 6.2x, 11 GFLOP/s | 7.9x, 24 GFLOP/s |
+| 896 × 151936 (logits) | 3.2x, 4 GFLOP/s | (not needed) |
+
+**End to end, Qwen2.5-0.5B** (`llm generate`, `LLM_MATMUL=reference` vs default):
+- Decode: 1.4 → 4.8 tok/s.
+- 5-token prefill: 1.5 → 16.3 tok/s.
+- 75-token prefill: 2.3 → 38.3 tok/s.
+
+**Why decoding gains less:** one token needs every weight once, and the
+weights are float32 in memory, about 2 GB per token. The logits matmul alone
+reads 545 MB in 67 ms, about 8 GB/s. That's the memory bus, not arithmetic, so
+more FLOPs won't help. Q8_0 / Q4_0 weights (fewer bytes per token) and threads
+(more bandwidth from more cores) are the next two items, and that's the order
+of the roadmap.
+
+**Weak spot:** for ffn down (in = 4864) the 64-token kernel reaches only 24
+GFLOP/s. A block of 4 token vectors is 78 KB, more than the 48 KB L1, so the
+x loads miss. Tiling along `in` as well would fix that. I'm leaving it until
+the quantized kernels, which change the inner loop anyway.
+
+**Correctness held, and improved:** `check_qwen2.py` on the same five prompts
+passes with the AVX2 kernel, with every top-1 and greedy token identical. The
+worst layer error *dropped* from 2.9e-5 to 7.3e-6, because 8-lane partial sums
+round less than one long sequential float32 sum. That's the expected direction
+for blocked summation and a good sign the kernel isn't hiding anything.
+
+**Verified:** 49 unit tests + 7 CLI/bench tests (GCC Release), 49 + 6 under
+GCC and Clang with ASan/UBSan.

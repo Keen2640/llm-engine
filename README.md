@@ -9,7 +9,9 @@ correctly first, then fast, measured against llama.cpp.
 decoding) and matches an independent float64 reference layer by layer on the real weights:
 worst relative error 2.9e-5 across 24 layers on five prompts, every top-1 prediction and every
 greedy token identical, and the tokenizer identical to Hugging Face's on 2,671 texts
-([results](results/qwen2.5-0.5b-reference-check.json)). Not fast yet: that's Phase 3. See [ROADMAP.md](ROADMAP.md)
+([results](results/qwen2.5-0.5b-reference-check.json)). Speed work has started: an AVX2 matmul chosen at run
+time makes decoding 3.4x faster (1.4 → 4.8 tok/s, single thread, float32 weights) and a 75-token prefill 16x faster
+([benchmark](results/matmul-avx2.json)). Quantization and threads come next. See [ROADMAP.md](ROADMAP.md)
 for what's done and what's next, and [docs/ENGINEERING_LOG.md](docs/ENGINEERING_LOG.md)
 for decisions, bugs and measurements along the way.
 
@@ -26,6 +28,7 @@ ctest --test-dir build --output-on-failure
 ./build/llm tokenize path/to/model.gguf "Hello world"   # token ids and pieces
 ./build/llm generate path/to/model.gguf "Once upon a time" 32   # greedy decoding
 ./build/llm dump path/to/model.gguf "prompt" out.bin 16   # activations after every layer
+./build/llm_bench 5   # matmul kernels on Qwen2.5-0.5B's shapes (LLM_MATMUL=reference forces the plain loop)
 ```
 
 Debug build with AddressSanitizer and UndefinedBehaviorSanitizer:
