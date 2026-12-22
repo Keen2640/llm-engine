@@ -245,3 +245,154 @@ build that succeeded before trusting the result.
 ASan/UBSan and Clang Debug + ASan/UBSan. No speed numbers yet: the only
 timings so far come from a tiny random model in debug builds, which say
 nothing about real performance.
+
+## 2026-12-22: correct on the real Qwen2.5-0.5B weights (Phase 2 done)
+
+**Goal:** show the engine computes what Qwen2.5-0.5B-Instruct actually computes,
+layer by layer, not just that its output looks plausible.
+
+**First surprise: the official GGUF is a different model.** The engine produced
+"The capital of France is Paris. It is the largest city in Europe and the second"
+on Qwen's own `qwen2.5-0.5b-instruct-fp16.gguf`, but my reference on the
+Hugging Face checkpoint said "third", and layer 0 was already 6% off. Comparing
+the weights directly (llama.cpp's `gguf` reader against `model.safetensors`):
+embeddings match to 3e-8, biases exactly, but norm and projection weights differ
+by 20-70%, and the GGUF has an untied `output.weight` (630M params) where the
+HF checkpoint ties it to the embeddings (494M). The repos' commit histories
+show neither file was re-uploaded, so the GGUF was simply built from another
+checkpoint. Lesson: say which weights a number is about. Both files' sha256
+hashes match the ones Hugging Face lists, and they're in the results file.
+
+**So there are two checks.** Each one reads its weights without the engine's code:
+
+1. *HF checkpoint:* `tools/hf_to_gguf.py` (new, NumPy + stdlib) converts
+   `model.safetensors` to GGUF, keeping the BF16 bits; norms and biases go to F32.
+   Its tokenizer metadata (151,936 tokens, 151,387 merges, token types, BOS/EOS)
+   is identical to the official GGUF's, once `<|...|>` tokens count as control
+   tokens like llama.cpp's converter does (Qwen's tokenizer.json doesn't mark its
+   fill-in-the-middle tokens special). The reference reads the safetensors file.
+2. *Official GGUF:* the reference reads the same file with llama.cpp's `gguf`
+   package (0.19.0), not with the engine's parser.
+
+`llm dump` writes the engine's activations (embeddings, the residual stream
+after each of the 24 blocks, the final norm), the logits and a greedy
+continuation. `tests/ref/check_qwen2.py` runs a float64 transcription of
+Hugging Face's `modeling_qwen2.py` with no KV cache and compares each one.
+
+**Results** (`results/qwen2.5-0.5b-reference-check.json`), HF checkpoint, five prompts:
+
+| prompt | tokens | worst layer rel. error | top-1 | greedy |
+|---|---|---|---|---|
+| "The capital of France is" | 5 | 1.9e-5 | 5/5 | 16/16 |
+| chat template + a coding question | 31 | 6.1e-6 | 31/31 | 24/24 |
+| 75-token paragraph | 75 | 3.1e-6 | 75/75 | 24/24 |
+| "人工智能是" | 2 | 2.9e-5 | 2/2 | 24/24 |
+| code | 12 | 1.5e-5 | 12/12 | 24/24 |
+
+Official GGUF: worst 7.5e-6, 5/5 top-1, 16/16 greedy. Relative error is
+‖engine − reference‖ / ‖reference‖ over all tokens. The tolerance is 1e-4.
+
+The error isn't flat. Layers 3-20 sit near 2e-7, then it jumps to ~2e-5 at
+layer 21. Layer 2 onward carries a residual stream with a few huge entries
+(max |x| ≈ 1,570 against ~6 at layer 0, the "massive activation" effect seen
+in many LLMs). That inflates ‖reference‖ and makes the relative error look
+small. When the late layers cancel those entries, the max drops back to ~50 and
+the same absolute float32 error shows up as a bigger relative one. Max
+absolute differences stay between 1e-4 and 3e-3 throughout.
+
+**Planted bugs:**
+
+| bug | result |
+|---|---|
+| RoPE theta 1e4 instead of 1e6 | caught: layer 0 at 2.9e-2, greedy 2/16 |
+| RMSNorm epsilon 1e-5 instead of 1e-6 | caught: layer 0 at 2.8e-2, *greedy still 16/16* |
+
+The epsilon bug is why the check is per layer: comparing generated text alone
+would have passed it.
+
+**Tokenizer vs Hugging Face `tokenizers` 0.22.1** on the real vocabulary:
+29/29 hand-picked cases (chat markup, FIM tokens, CJK, Korean, Greek/Cyrillic/
+Arabic, emoji with ZWJ and skin tones, ſ/ß/ﬁ, zero-width and no-break spaces,
+300 repeated letters, CRLF, an empty string), then every unique non-empty line
+of this repo's sources and the ember-gs docs: 2,642/2,642 lines, 47,292
+tokens, identical, and every one round-trips.
+
+**Also:** `forward()` takes an optional activation hook (no cost when unset;
+a unit test checks the hook sees every layer, doesn't change the logits, and
+reports the normalized tensor for "norm"). CI now builds the CLI, dumps the
+tiny model and runs `check_qwen2.py --gguf` on it, so the checker itself is
+tested on every push. The real model also runs clean under ASan + UBSan.
+
+**Verified:** 47 unit tests + 6 CLI tests pass in GCC Release, GCC Debug +
+ASan/UBSan and Clang Debug + ASan/UBSan.
+
+**For scale, not a benchmark:** the naive float32 path runs 5-token
+prefill at about 2 tok/s and decodes at 1.4-2.2 tok/s on this 4-core cloud
+VM, with all weights expanded to float32. Phase 3 (SIMD, quantization,
+threads) starts from here, and every speed-up must keep `check_qwen2.py` passing.
+
+## 2026-12-22 (second entry): AVX2 matmul, 3.4x faster decoding, 16x faster prefill
+
+**Goal:** first step of Phase 3. Make the matmul fast without giving up any of
+the correctness checks from this morning.
+
+**What I built** (`src/llm/matmul.cpp`): every output is a dot product of a
+contiguous W row and a contiguous token vector, so the kernel is about reuse
+and latency, not data layout.
+- *Register blocking:* each W row is loaded once per block of 4 tokens and fed
+  to 4 FMA accumulators, so 4 FMAs per W load instead of 1.
+- *Cache blocking:* W is walked in tiles of about 256 KiB of rows, which stay
+  in L2 while every token block passes over them.
+- *Decoding (1 token):* a matrix-vector product with 4 independent
+  accumulators per row, so FMAs don't wait on each other.
+- *Selection:* the AVX2 + FMA code is compiled with `target("avx2,fma")` and
+  chosen at run time with `__builtin_cpu_supports`, so the same binary still
+  runs on CPUs without AVX2. `LLM_MATMUL=reference` forces the old loop for
+  comparisons.
+
+**Tests:**
+- Every kernel is checked against the NumPy fixtures.
+- The SIMD kernel is checked against the reference loop on edge-case shapes:
+  widths that aren't a multiple of 8 or 32, token counts that aren't a
+  multiple of 4, one row, and a width of 70,000, where a cache tile holds a
+  single row. The bound is float32 rounding relative to Σ|wᵢxᵢ|.
+- Planted bug: dropping the 4-token kernel's scalar tail loop fails 436 checks.
+- `llm_bench 1` runs as a ctest in non-sanitizer builds, comparing kernels on
+  the real model's shapes.
+
+**Kernel speed** (`build/llm_bench 5`, single thread, Xeon @ 2.3 GHz,
+`results/matmul-avx2.json`):
+
+| shape (in × out) | 1 token | 64 tokens |
+|---|---|---|
+| 896 × 896 (attention q/o) | 4.3x, 13 GFLOP/s | 14.7x, 53 GFLOP/s |
+| 896 × 128 (attention k/v) | 11.7x, 49 GFLOP/s | 14.5x, 59 GFLOP/s |
+| 896 × 4864 (ffn gate/up) | 4.2x, 14 GFLOP/s | 14.2x, 44 GFLOP/s |
+| 4864 × 896 (ffn down) | 6.2x, 11 GFLOP/s | 7.9x, 24 GFLOP/s |
+| 896 × 151936 (logits) | 3.2x, 4 GFLOP/s | (not needed) |
+
+**End to end, Qwen2.5-0.5B** (`llm generate`, `LLM_MATMUL=reference` vs default):
+- Decode: 1.4 → 4.8 tok/s.
+- 5-token prefill: 1.5 → 16.3 tok/s.
+- 75-token prefill: 2.3 → 38.3 tok/s.
+
+**Why decoding gains less:** one token needs every weight once, and the
+weights are float32 in memory, about 2 GB per token. The logits matmul alone
+reads 545 MB in 67 ms, about 8 GB/s. That's the memory bus, not arithmetic, so
+more FLOPs won't help. Q8_0 / Q4_0 weights (fewer bytes per token) and threads
+(more bandwidth from more cores) are the next two items, and that's the order
+of the roadmap.
+
+**Weak spot:** for ffn down (in = 4864) the 64-token kernel reaches only 24
+GFLOP/s. A block of 4 token vectors is 78 KB, more than the 48 KB L1, so the
+x loads miss. Tiling along `in` as well would fix that. I'm leaving it until
+the quantized kernels, which change the inner loop anyway.
+
+**Correctness held, and improved:** `check_qwen2.py` on the same five prompts
+passes with the AVX2 kernel, with every top-1 and greedy token identical. The
+worst layer error *dropped* from 2.9e-5 to 7.3e-6, because 8-lane partial sums
+round less than one long sequential float32 sum. That's the expected direction
+for blocked summation and a good sign the kernel isn't hiding anything.
+
+**Verified:** 49 unit tests + 7 CLI/bench tests (GCC Release), 49 + 6 under
+GCC and Clang with ASan/UBSan.

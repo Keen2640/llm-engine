@@ -19,10 +19,11 @@ measured in this repo with the command to reproduce it.
 
 ## Phase 2: generate text
 - [x] Qwen2 forward pass on CPU with a KV cache; greedy decoding (verified on a tiny random Qwen2 against NumPy)
-- [ ] Layer-by-layer correctness against a reference implementation (needs model weights from Hugging Face)
+- [x] Layer-by-layer correctness against a reference implementation on the real Qwen2.5-0.5B-Instruct weights (+ tokenizer vs Hugging Face `tokenizers`, HF → GGUF converter)
 
 ## Phase 3: make it fast
-- [ ] SIMD (AVX2 / NEON) and cache-blocked matmul, benchmarked against the reference version
+- [x] SIMD (AVX2 + FMA, chosen at run time) and cache-blocked matmul, benchmarked against the reference version
+- [ ] NEON version of the matmul kernel (test on an ARM CI runner)
 - [ ] Q8_0 and Q4_0 quantization with dequantization inside the matmul; accuracy and speed numbers
 - [ ] Multithreading across rows/heads; scaling numbers
 - [ ] Benchmarks vs llama.cpp on the same machine: tokens/s, time to first token, memory

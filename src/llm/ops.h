@@ -19,7 +19,20 @@
 namespace llm {
 
 // y[:, t] = W x[:, t] for every token t.  W: {in, out}, x: {in, n}, y: {out, n}.
+// Uses the fastest kernel this CPU supports (see MatmulImpl); results agree with the reference
+// loop to float32 rounding (the sum order differs).
 void matmul(TensorView<const float> W, TensorView<const float> x, TensorView<float> y);
+
+enum class MatmulImpl {
+  Reference,  // plain triple loop, one dot product at a time: the correctness baseline
+  Avx2,       // x86-64 AVX2 + FMA, register-blocked over 4 tokens, cache-blocked over W rows
+};
+// Run a specific kernel (tests and benchmarks). Throws if the CPU doesn't support it.
+void matmul_with(MatmulImpl impl, TensorView<const float> W, TensorView<const float> x, TensorView<float> y);
+bool matmul_supported(MatmulImpl impl);
+// The kernel matmul() uses: the best supported one, unless LLM_MATMUL=reference is set.
+MatmulImpl matmul_default();
+const char* matmul_name(MatmulImpl impl);
 
 // Per token: y = x / sqrt(mean(x^2) + eps) * weight.  x, y: {d, n}; weight: {d}. y may alias x.
 void rms_norm(TensorView<const float> x, TensorView<const float> weight, float eps, TensorView<float> y);

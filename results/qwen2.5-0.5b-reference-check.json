@@ -1,0 +1,78 @@
+{
+ "date": "2026-12-22",
+ "what": "llm-engine (float32, C++) vs a float64 NumPy transcription of Hugging Face's Qwen2 forward pass that reads the weights itself",
+ "reproduce": [
+  "python3 tools/hf_to_gguf.py <hf_dir> qwen2.5-0.5b-instruct-bf16.gguf",
+  "build/rel/llm dump qwen2.5-0.5b-instruct-bf16.gguf '<prompt>' dump.bin 24",
+  "python3 tests/ref/check_qwen2.py --hf <hf_dir> --json out.json dump.bin"
+ ],
+ "files": {
+  "Qwen/Qwen2.5-0.5B-Instruct model.safetensors (rev 7ae5576)": "sha256 fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+  "tools/hf_to_gguf.py output": "sha256 89070493820c681a01f54a4871bfbf41f8836ef3abac015799e350ff2cd1d48f",
+  "Qwen/Qwen2.5-0.5B-Instruct-GGUF qwen2.5-0.5b-instruct-fp16.gguf": "sha256 8e0ae26000627ed62de0e78e41860af70094558b9d2913385c842a6aa06cf3fc"
+ },
+ "hf_checkpoint": [
+  {
+   "prompt": "The capital of France is",
+   "prompt_tokens": 5,
+   "worst_layer": "layer.21",
+   "worst_rel_error": 1.94e-05,
+   "logits_rel_error": 8.11e-06,
+   "top1_agree": "5/5",
+   "greedy_identical": "16/16"
+  },
+  {
+   "prompt": "<chat template: system + 'Write a Python function that checks whether a number is prime.'>",
+   "prompt_tokens": 31,
+   "worst_layer": "layer.23",
+   "worst_rel_error": 6.07e-06,
+   "logits_rel_error": 5.22e-06,
+   "top1_agree": "31/31",
+   "greedy_identical": "24/24"
+  },
+  {
+   "prompt": "<75-token paragraph about ERCOT and EV charging>",
+   "prompt_tokens": 75,
+   "worst_layer": "logits",
+   "worst_rel_error": 3.07e-06,
+   "logits_rel_error": 3.07e-06,
+   "top1_agree": "75/75",
+   "greedy_identical": "24/24"
+  },
+  {
+   "prompt": "人工智能是",
+   "prompt_tokens": 2,
+   "worst_layer": "layer.21",
+   "worst_rel_error": 2.87e-05,
+   "logits_rel_error": 1.58e-05,
+   "top1_agree": "2/2",
+   "greedy_identical": "24/24"
+  },
+  {
+   "prompt": "def fib(n):\\n    if n < 2:",
+   "prompt_tokens": 12,
+   "worst_layer": "layer.21",
+   "worst_rel_error": 1.5e-05,
+   "logits_rel_error": 8.53e-06,
+   "top1_agree": "12/12",
+   "greedy_identical": "24/24"
+  }
+ ],
+ "official_fp16_gguf": {
+  "note": "reference weights read from the same GGUF with llama.cpp's gguf package (0.19.0); this file is not a conversion of the HF checkpoint (630M params, untied output.weight, different layer weights)",
+  "prompt": "The capital of France is",
+  "worst_layer": "layer.21",
+  "worst_rel_error": 7.52e-06,
+  "top1_agree": "5/5",
+  "greedy_identical": "16/16"
+ },
+ "tokenizer": {
+  "reference": "Hugging Face tokenizers 0.22.1 on the checkpoint's tokenizer.json",
+  "builtin_cases": "29/29 identical (531 tokens)",
+  "source_corpus": "2642/2642 lines identical (47292 tokens): every unique non-empty line of this repo's sources and the ember-gs docs"
+ },
+ "planted_bugs": {
+  "RoPE theta 1e4 instead of 1e6": "caught (layer.0 rel error 2.9e-2; greedy 2/16)",
+  "RMSNorm eps 1e-5 instead of 1e-6": "caught (layer.0 rel error 2.8e-2) although greedy output stayed 16/16 identical"
+ }
+}

@@ -114,7 +114,7 @@ void add_into(Tensor& x, const Tensor& y) {
 }
 }  // namespace
 
-Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache) const {
+Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, const ActivationHook& hook) const {
   const auto& c = cfg_;
   const std::size_t T = tokens.size(), start = cache.size();
   LLM_CHECK(T > 0, "forward() needs at least one token");
@@ -131,6 +131,7 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache) c
     const float* e = embed_.view().row(static_cast<std::size_t>(tokens[t]));
     std::copy(e, e + c.d_model, x.view().row(t));
   }
+  if (hook) hook("embed", x);
   std::vector<int64_t> pos(T);
   for (std::size_t t = 0; t < T; ++t) pos[t] = static_cast<int64_t>(start + t);
 
@@ -191,10 +192,12 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache) c
     swiglu(gate.view(), up.view(), gate.view());
     matmul(L.w_down.view(), gate.view(), proj.view());
     add_into(x, proj);
+    if (hook) hook("layer." + std::to_string(l), x);
   }
   cache.n_ = start + T;
 
   rms_norm(x.view(), out_norm_.view(), c.rms_eps, h.view());
+  if (hook) hook("norm", h);
   Tensor logits(Shape{c.vocab, T});
   matmul((out_.values().empty() ? embed_ : out_).view(), h.view(), logits.view());
   return logits;

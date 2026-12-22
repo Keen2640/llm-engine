@@ -1,0 +1,202 @@
+{
+ "date": "2026-12-22",
+ "machine": "cloud VM, Intel Xeon @ 2.30 GHz, 4 vCPUs, single thread; GCC 13 Release (-O3, no -march flags: AVX2 chosen at run time)",
+ "reproduce": [
+  "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build",
+  "build/llm_bench 5",
+  "LLM_MATMUL=reference build/llm generate model.gguf \"The capital of France is\" 32   # vs. default (avx2)"
+ ],
+ "kernel_benchmark": [
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 0.519,
+   "gflops": 3.09,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 0.121,
+   "gflops": 13.22,
+   "speedup": 4.3
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 28.329,
+   "gflops": 3.63,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 1.927,
+   "gflops": 53.32,
+   "speedup": 14.7
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 0.055,
+   "gflops": 4.17,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 0.005,
+   "gflops": 48.92,
+   "speedup": 11.7
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 3.582,
+   "gflops": 4.1,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 0.247,
+   "gflops": 59.39,
+   "speedup": 14.5
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 2.61,
+   "gflops": 3.34,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 0.621,
+   "gflops": 14.05,
+   "speedup": 4.2
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 179.558,
+   "gflops": 3.11,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 12.642,
+   "gflops": 44.13,
+   "speedup": 14.2
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 4.857,
+   "gflops": 1.79,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 0.78,
+   "gflops": 11.18,
+   "speedup": 6.2
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 183.897,
+   "gflops": 3.03,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 23.236,
+   "gflops": 24.01,
+   "speedup": 7.9
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 215.045,
+   "gflops": 1.27,
+   "speedup": 1.0
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 67.046,
+   "gflops": 4.06,
+   "speedup": 3.2
+  }
+ ],
+ "end_to_end_qwen2_5_0_5b_bf16_weights_as_f32": {
+  "note": "median-ish of 3 runs; prefill of the 75-token prompt is one run each",
+  "decode_tok_s": {
+   "reference": 1.4,
+   "avx2": 4.8
+  },
+  "prefill_5_tokens_tok_s": {
+   "reference": 1.5,
+   "avx2": 16.3
+  },
+  "prefill_75_tokens_tok_s": {
+   "reference": 2.3,
+   "avx2": 38.3
+  }
+ },
+ "reference_check_with_avx2": [
+  {
+   "prompt": "The capital of France is",
+   "worst_rel_error": 7.33e-06,
+   "top1_agree": "5/5",
+   "greedy_identical": true
+  },
+  {
+   "prompt": "chat template + coding question",
+   "worst_rel_error": 4.69e-06,
+   "top1_agree": "31/31",
+   "greedy_identical": true
+  },
+  {
+   "prompt": "75-token paragraph",
+   "worst_rel_error": 2.22e-06,
+   "top1_agree": "75/75",
+   "greedy_identical": true
+  },
+  {
+   "prompt": "人工智能是",
+   "worst_rel_error": 3.23e-06,
+   "top1_agree": "2/2",
+   "greedy_identical": true
+  },
+  {
+   "prompt": "code",
+   "worst_rel_error": 3.06e-06,
+   "top1_agree": "12/12",
+   "greedy_identical": true
+  }
+ ]
+}

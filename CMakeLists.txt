@@ -32,6 +32,7 @@ add_library(llm
   src/llm/gguf.cpp
   src/llm/tensor.cpp
   src/llm/ops.cpp
+  src/llm/matmul.cpp
   src/llm/tokenizer.cpp
   src/llm/model.cpp
 )
@@ -41,6 +42,9 @@ target_link_libraries(llm PUBLIC llm_options)
 add_executable(llm_cli tools/llm_main.cpp)
 set_target_properties(llm_cli PROPERTIES OUTPUT_NAME llm)
 target_link_libraries(llm_cli PRIVATE llm)
+
+add_executable(llm_bench tools/bench_matmul.cpp)
+target_link_libraries(llm_bench PRIVATE llm)
 
 if(LLM_BUILD_TESTS)
   enable_testing()
@@ -64,4 +68,9 @@ if(LLM_BUILD_TESTS)
   set_tests_properties(cli_tokenize PROPERTIES PASS_REGULAR_EXPRESSION "8 tokens")
   add_test(NAME cli_generate COMMAND llm_cli generate ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny_qwen2.gguf "Hello" 4)
   set_tests_properties(cli_generate PROPERTIES PASS_REGULAR_EXPRESSION "decode: +3 tokens")  # count from the Python reference (tokenizer_cases.txt)
+  add_test(NAME cli_dump COMMAND llm_cli dump ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiny_qwen2.gguf "Hello" ${CMAKE_CURRENT_BINARY_DIR}/dump.bin 4)
+  set_tests_properties(cli_dump PROPERTIES PASS_REGULAR_EXPRESSION "4 prompt tokens, 2 layers")
+  if(NOT LLM_SANITIZE)  # every kernel vs the reference on the real model's shapes (exits 1 on a mismatch)
+    add_test(NAME bench_matmul_agrees COMMAND llm_bench 1)
+  endif()
 endif()
