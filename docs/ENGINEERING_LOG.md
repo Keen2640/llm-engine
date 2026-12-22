@@ -245,3 +245,88 @@ build that succeeded before trusting the result.
 ASan/UBSan and Clang Debug + ASan/UBSan. No speed numbers yet: the only
 timings so far come from a tiny random model in debug builds, which say
 nothing about real performance.
+
+## 2026-12-22: correct on the real Qwen2.5-0.5B weights (Phase 2 done)
+
+**Goal:** show the engine computes what Qwen2.5-0.5B-Instruct actually computes,
+layer by layer, not just that its output looks plausible.
+
+**First surprise: the official GGUF is a different model.** The engine produced
+"The capital of France is Paris. It is the largest city in Europe and the second"
+on Qwen's own `qwen2.5-0.5b-instruct-fp16.gguf`, but my reference on the
+Hugging Face checkpoint said "third", and layer 0 was already 6% off. Comparing
+the weights directly (llama.cpp's `gguf` reader against `model.safetensors`):
+embeddings match to 3e-8, biases exactly, but norm and projection weights differ
+by 20-70%, and the GGUF has an untied `output.weight` (630M params) where the
+HF checkpoint ties it to the embeddings (494M). The repos' commit histories
+show neither file was re-uploaded, so the GGUF was simply built from another
+checkpoint. Lesson: say which weights a number is about. Both files' sha256
+hashes match the ones Hugging Face lists, and they're in the results file.
+
+**So there are two checks.** Each one reads its weights without the engine's code:
+
+1. *HF checkpoint:* `tools/hf_to_gguf.py` (new, NumPy + stdlib) converts
+   `model.safetensors` to GGUF, keeping the BF16 bits; norms and biases go to F32.
+   Its tokenizer metadata (151,936 tokens, 151,387 merges, token types, BOS/EOS)
+   is identical to the official GGUF's, once `<|...|>` tokens count as control
+   tokens like llama.cpp's converter does (Qwen's tokenizer.json doesn't mark its
+   fill-in-the-middle tokens special). The reference reads the safetensors file.
+2. *Official GGUF:* the reference reads the same file with llama.cpp's `gguf`
+   package (0.19.0), not with the engine's parser.
+
+`llm dump` writes the engine's activations (embeddings, the residual stream
+after each of the 24 blocks, the final norm), the logits and a greedy
+continuation. `tests/ref/check_qwen2.py` runs a float64 transcription of
+Hugging Face's `modeling_qwen2.py` with no KV cache and compares each one.
+
+**Results** (`results/qwen2.5-0.5b-reference-check.json`), HF checkpoint, five prompts:
+
+| prompt | tokens | worst layer rel. error | top-1 | greedy |
+|---|---|---|---|---|
+| "The capital of France is" | 5 | 1.9e-5 | 5/5 | 16/16 |
+| chat template + a coding question | 31 | 6.1e-6 | 31/31 | 24/24 |
+| 75-token paragraph | 75 | 3.1e-6 | 75/75 | 24/24 |
+| "人工智能是" | 2 | 2.9e-5 | 2/2 | 24/24 |
+| code | 12 | 1.5e-5 | 12/12 | 24/24 |
+
+Official GGUF: worst 7.5e-6, 5/5 top-1, 16/16 greedy. Relative error is
+‖engine − reference‖ / ‖reference‖ over all tokens. The tolerance is 1e-4.
+
+The error isn't flat. Layers 3-20 sit near 2e-7, then it jumps to ~2e-5 at
+layer 21. Layer 2 onward carries a residual stream with a few huge entries
+(max |x| ≈ 1,570 against ~6 at layer 0, the "massive activation" effect seen
+in many LLMs). That inflates ‖reference‖ and makes the relative error look
+small. When the late layers cancel those entries, the max drops back to ~50 and
+the same absolute float32 error shows up as a bigger relative one. Max
+absolute differences stay between 1e-4 and 3e-3 throughout.
+
+**Planted bugs:**
+
+| bug | result |
+|---|---|
+| RoPE theta 1e4 instead of 1e6 | caught: layer 0 at 2.9e-2, greedy 2/16 |
+| RMSNorm epsilon 1e-5 instead of 1e-6 | caught: layer 0 at 2.8e-2, *greedy still 16/16* |
+
+The epsilon bug is why the check is per layer: comparing generated text alone
+would have passed it.
+
+**Tokenizer vs Hugging Face `tokenizers` 0.22.1** on the real vocabulary:
+29/29 hand-picked cases (chat markup, FIM tokens, CJK, Korean, Greek/Cyrillic/
+Arabic, emoji with ZWJ and skin tones, ſ/ß/ﬁ, zero-width and no-break spaces,
+300 repeated letters, CRLF, an empty string), then every unique non-empty line
+of this repo's sources and the ember-gs docs: 2,642/2,642 lines, 47,292
+tokens, identical, and every one round-trips.
+
+**Also:** `forward()` takes an optional activation hook (no cost when unset;
+a unit test checks the hook sees every layer, doesn't change the logits, and
+reports the normalized tensor for "norm"). CI now builds the CLI, dumps the
+tiny model and runs `check_qwen2.py --gguf` on it, so the checker itself is
+tested on every push. The real model also runs clean under ASan + UBSan.
+
+**Verified:** 47 unit tests + 6 CLI tests pass in GCC Release, GCC Debug +
+ASan/UBSan and Clang Debug + ASan/UBSan.
+
+**For scale, not a benchmark:** the naive float32 path runs 5-token
+prefill at about 2 tok/s and decodes at 1.4-2.2 tok/s on this 4-core cloud
+VM, with all weights expanded to float32. Phase 3 (SIMD, quantization,
+threads) starts from here, and every speed-up must keep `check_qwen2.py` passing.

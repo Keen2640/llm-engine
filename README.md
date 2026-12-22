@@ -5,7 +5,11 @@ loading, tokenizer, math kernels, KV cache, batching and serving, with no ML
 frameworks. The goal is to run a real open model (Qwen2.5-0.5B-Instruct)
 correctly first, then fast, measured against llama.cpp.
 
-**Status:** loads GGUF models, tokenizes, and runs the Qwen2 transformer on the CPU with a KV cache and greedy decoding (`llm generate`). Verified on a tiny random Qwen2 against an independent NumPy implementation; next is checking against the real Qwen2.5-0.5B weights. See [ROADMAP.md](ROADMAP.md)
+**Status:** runs Qwen2.5-0.5B-Instruct on the CPU (float32 reference path, KV cache, greedy
+decoding) and matches an independent float64 reference layer by layer on the real weights:
+worst relative error 2.9e-5 across 24 layers on five prompts, every top-1 prediction and every
+greedy token identical, and the tokenizer identical to Hugging Face's on 2,671 texts
+([results](results/qwen2.5-0.5b-reference-check.json)). Not fast yet: that's Phase 3. See [ROADMAP.md](ROADMAP.md)
 for what's done and what's next, and [docs/ENGINEERING_LOG.md](docs/ENGINEERING_LOG.md)
 for decisions, bugs and measurements along the way.
 
@@ -21,6 +25,7 @@ ctest --test-dir build --output-on-failure
 ./build/llm inspect path/to/model.gguf   # metadata + tensor table
 ./build/llm tokenize path/to/model.gguf "Hello world"   # token ids and pieces
 ./build/llm generate path/to/model.gguf "Once upon a time" 32   # greedy decoding
+./build/llm dump path/to/model.gguf "prompt" out.bin 16   # activations after every layer
 ```
 
 Debug build with AddressSanitizer and UndefinedBehaviorSanitizer:
@@ -31,6 +36,25 @@ cmake --build build-asan && ctest --test-dir build-asan --output-on-failure
 ```
 
 Run a subset of unit tests by name: `./build/llm_tests align`.
+
+## Checking against the real model
+
+The reference is a float64 NumPy transcription of Hugging Face's Qwen2 code that reads the
+original checkpoint itself (no PyTorch, no engine code). `tools/hf_to_gguf.py` converts the
+checkpoint for the engine, keeping the BF16 weights bit for bit.
+
+```bash
+pip install numpy gguf==0.19.0 tokenizers==0.22.1
+H=https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/main
+mkdir -p models/qwen && for f in config.json tokenizer.json model.safetensors; do curl -L -o models/qwen/$f $H/$f; done
+python3 tools/hf_to_gguf.py models/qwen models/qwen/qwen2.5-0.5b-instruct-bf16.gguf
+./build/llm dump models/qwen/qwen2.5-0.5b-instruct-bf16.gguf "The capital of France is" dump.bin 16
+python3 tests/ref/check_qwen2.py --hf models/qwen dump.bin           # per-layer error, top-1, greedy
+python3 tests/ref/check_tokenizer.py build/llm models/qwen/qwen2.5-0.5b-instruct-bf16.gguf models/qwen/tokenizer.json
+```
+
+`check_qwen2.py --gguf FILE` instead reads the reference weights from any GGUF file with
+llama.cpp's `gguf` package; CI runs it on the tiny test model.
 
 ## Design rules
 
@@ -44,9 +68,10 @@ Run a subset of unit tests by name: `./build/llm_tests align`.
 
 ```
 src/llm/     engine library
-tools/       command-line tool (llm)
+tools/       command-line tool (llm), Hugging Face → GGUF converter
 tests/       unit tests (tiny built-in harness, no dependencies)
 docs/        engineering log
+results/     measured results, with the commands that produced them
 ```
 
 ## License
