@@ -40,9 +40,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "numpy==2.2.6" "regex==2026.11.23"
+      - run: pip install "numpy==2.2.6" "regex==2026.11.23" "gguf==0.19.0"
       - run: python tests/ref/gen_ops.py --check
       # Tokenizer fixtures and the generated Unicode tables (exact bytes; the regex
       # version is pinned because its Unicode tables decide what counts as a letter)
       - run: python tests/ref/gen_tokenizer.py --check
       - run: python tests/ref/gen_qwen2.py --check
+      # The real-model checker (tests/ref/check_qwen2.py) on the tiny model: engine activations
+      # after every layer vs the float64 reference, which reads the weights with llama.cpp's gguf package
+      - run: cmake -S . -B build -DLLM_BUILD_TESTS=OFF && cmake --build build -j
+      - run: ./build/llm dump tests/fixtures/tiny_qwen2.gguf "Hello world, this is a test" dump.bin 12
+      - run: python tests/ref/check_qwen2.py --gguf tests/fixtures/tiny_qwen2.gguf dump.bin
