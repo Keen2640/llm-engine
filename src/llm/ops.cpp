@@ -11,25 +11,6 @@ namespace {
 void require_contiguous(const char* op, bool ok) { LLM_CHECK(ok, std::string(op) + " needs contiguous tensors"); }
 }  // namespace
 
-void matmul(TensorView<const float> W, TensorView<const float> x, TensorView<float> y) {
-  LLM_CHECK(W.shape().rank() == 2 && x.shape().rank() == 2 && y.shape().rank() == 2, "matmul needs 2-D tensors");
-  const std::size_t in = W.shape()[0], out = W.shape()[1], n = x.shape()[1];
-  LLM_CHECK(x.shape()[0] == in, "matmul: x width " + std::to_string(x.shape()[0]) + " != W input " + std::to_string(in));
-  LLM_CHECK(y.shape()[0] == out && y.shape()[1] == n, "matmul: y must be {" + std::to_string(out) + ", " +
-                                                          std::to_string(n) + "}, got " + y.shape().to_string());
-  require_contiguous("matmul", W.is_contiguous() && x.is_contiguous() && y.is_contiguous());
-  for (std::size_t t = 0; t < n; ++t) {
-    const float* xt = x.row(t);
-    float* yt = y.row(t);
-    for (std::size_t o = 0; o < out; ++o) {
-      const float* w = W.row(o);
-      float acc = 0.0f;
-      for (std::size_t i = 0; i < in; ++i) acc += w[i] * xt[i];
-      yt[o] = acc;
-    }
-  }
-}
-
 void rms_norm(TensorView<const float> x, TensorView<const float> weight, float eps, TensorView<float> y) {
   LLM_CHECK(x.shape().rank() == 2 && x.shape() == y.shape(), "rms_norm: x and y must be the same 2-D shape");
   const std::size_t d = x.shape()[0], n = x.shape()[1];

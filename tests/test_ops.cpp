@@ -1,6 +1,8 @@
 // Reference ops vs NumPy (tests/ref/gen_ops.py). Tolerances are relative + absolute;
 // worst_error() <= 1 means every element is within tolerance.
 #include <cmath>
+#include <cstdint>
+#include <string>
 #include <vector>
 
 #include "fixtures.h"
@@ -26,6 +28,50 @@ TEST(matmul_matches_numpy) {
     Tensor y{Shape(want.dims)};
     llm::matmul(W.view(), x.view(), y.view());
     EXPECT_TRUE(fixtures::worst_error(y.values(), want.data, 1e-5, 1e-5) <= 1.0);
+  }
+}
+
+TEST(matmul_every_kernel_matches_numpy) {
+  for (auto impl : {llm::MatmulImpl::Reference, llm::MatmulImpl::Avx2}) {
+    if (!llm::matmul_supported(impl)) continue;
+    for (const char* c : {"mm_small", "mm_mid", "mm_wide"}) {
+      const std::string p = c;
+      const Tensor W = get((p + ".W").c_str()).tensor(), x = get((p + ".x").c_str()).tensor();
+      const auto& want = get((p + ".y").c_str());
+      Tensor y{Shape(want.dims)};
+      llm::matmul_with(impl, W.view(), x.view(), y.view());
+      EXPECT_TRUE(fixtures::worst_error(y.values(), want.data, 1e-5, 1e-5) <= 1.0);
+    }
+  }
+}
+
+// The SIMD kernel against the reference loop on shapes that hit every edge: widths that aren't a
+// multiple of 8 or 32, token counts that aren't a multiple of 4, one row, and a width so large that
+// a cache tile holds a single row. The two sum in different orders, so the bound is float32
+// rounding relative to sum |w_i x_i|.
+TEST(matmul_simd_matches_reference_on_awkward_shapes) {
+  if (!llm::matmul_supported(llm::MatmulImpl::Avx2)) return;  // nothing to compare on this CPU
+  uint32_t seed = 12345;
+  auto rnd = [&] {
+    seed = seed * 1664525u + 1013904223u;
+    return static_cast<float>(seed >> 8) / 16777216.0f * 2.0f - 1.0f;
+  };
+  const std::size_t shapes[][3] = {{1, 1, 1},   {7, 5, 3},    {8, 4, 4},     {31, 9, 5},  {33, 17, 9},
+                                   {64, 130, 1}, {100, 3, 2},  {896, 64, 7},  {257, 33, 8}, {70000, 3, 5}};
+  for (const auto& s : shapes) {
+    const std::size_t in = s[0], out = s[1], n = s[2];
+    Tensor W{Shape{in, out}}, x{Shape{in, n}}, a{Shape{out, n}}, b{Shape{out, n}};
+    for (float& v : W.values()) v = rnd();
+    for (float& v : x.values()) v = rnd();
+    llm::matmul_with(llm::MatmulImpl::Reference, W.view(), x.view(), a.view());
+    llm::matmul_with(llm::MatmulImpl::Avx2, W.view(), x.view(), b.view());
+    for (std::size_t t = 0; t < n; ++t)
+      for (std::size_t o = 0; o < out; ++o) {
+        double mag = 0.0;
+        for (std::size_t i = 0; i < in; ++i) mag += std::fabs(double(W.view().at(i, o)) * x.view().at(i, t));
+        const double diff = std::fabs(double(a.view().at(o, t)) - b.view().at(o, t));
+        EXPECT_TRUE(diff <= 1e-5 * mag + 1e-7);
+      }
   }
 }
 
