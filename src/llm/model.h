@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,11 @@ class KVCache {
   std::vector<float> k_, v_;
 };
 
+// Called with intermediate activations during forward(), for layer-by-layer comparison against a
+// reference: "embed" (token embeddings), "layer.N" (residual stream after block N) and "norm"
+// (after the final RMSNorm), each of shape {d_model, n_tokens}.
+using ActivationHook = std::function<void(const std::string& name, const Tensor& x)>;
+
 class Qwen2Model {
  public:
   // Copies weights out of the mapped file into float32 (F16/BF16 are converted); the file may be closed after.
@@ -51,7 +57,7 @@ class Qwen2Model {
 
   // Run `tokens` at positions cache.size() .. cache.size()+n-1, append their keys/values to the
   // cache, and return logits for each of them: shape {vocab, n}.
-  Tensor forward(const std::vector<int32_t>& tokens, KVCache& cache) const;
+  Tensor forward(const std::vector<int32_t>& tokens, KVCache& cache, const ActivationHook& hook = {}) const;
 
   // Greedy decoding: feed the prompt (one batched forward pass), then pick the argmax token n times.
   std::vector<int32_t> generate_greedy(const std::vector<int32_t>& prompt, std::size_t n, KVCache& cache) const;

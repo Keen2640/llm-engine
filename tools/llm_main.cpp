@@ -3,8 +3,11 @@
 //   llm inspect model.gguf          metadata and tensor table of a GGUF file
 //   llm tokenize model.gguf "text"  token ids and pieces
 //   llm generate model.gguf "prompt" [n]   greedy decoding, with prefill/decode timing
+//   llm dump model.gguf "prompt" out.bin   activations after every layer + logits + a greedy
+//                                           continuation, for tests/ref/compare_hf.py
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <exception>
 #include <map>
 #include <string>
@@ -20,7 +23,7 @@ namespace {
 
 int usage() {
   std::printf("llm-engine %s: a from-scratch LLM inference engine\n\n", llm::kVersion);
-  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n  llm tokenize <model.gguf> <text>\n  llm generate <model.gguf> <prompt> [n_tokens=32]\n");
+  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n  llm tokenize <model.gguf> <text>\n  llm generate <model.gguf> <prompt> [n_tokens=32]\n  llm dump <model.gguf> <prompt> <out.bin> [n_greedy=16]\n");
   return 2;
 }
 
@@ -100,6 +103,57 @@ int generate(const char* path, const std::string& prompt, std::size_t n) {
   return 0;
 }
 
+// Named float32 arrays in the "LTF1" layout that tests/ref/gen_ops.py reads (dims innermost-first).
+class LtfWriter {
+ public:
+  void add(const std::string& name, const std::vector<std::size_t>& dims, const float* data) {
+    std::size_t n = 1;
+    for (auto d : dims) n *= d;
+    put<uint32_t>(static_cast<uint32_t>(name.size()));
+    buf_.append(name);
+    put<uint32_t>(static_cast<uint32_t>(dims.size()));
+    for (auto d : dims) put<uint64_t>(d);
+    buf_.append(reinterpret_cast<const char*>(data), n * sizeof(float));
+    ++count_;
+  }
+  void save(const char* path) const {
+    std::string head;
+    const uint32_t h[2] = {0x3146544C, count_};
+    head.append(reinterpret_cast<const char*>(h), sizeof h);
+    std::ofstream out(path, std::ios::binary);
+    out << head << buf_;
+    if (!out) throw llm::Error(std::string("cannot write ") + path);
+  }
+
+ private:
+  template <class T> void put(T v) { buf_.append(reinterpret_cast<const char*>(&v), sizeof v); }  // little-endian hosts
+  std::string buf_;
+  uint32_t count_ = 0;
+};
+
+int dump(const char* path, const std::string& prompt, const char* out_path, std::size_t n_greedy) {
+  const llm::GGUFFile f = llm::GGUFFile::open(path);
+  const llm::Tokenizer tok = llm::Tokenizer::from_gguf(f);
+  const llm::Qwen2Model model = llm::Qwen2Model::load(f);
+  const auto& c = model.config();
+  const auto ids = tok.encode(prompt);
+  LtfWriter w;
+  std::vector<float> ids_f(ids.begin(), ids.end());
+  w.add("prompt", {ids.size()}, ids_f.data());
+  llm::KVCache cache(c, ids.size() + n_greedy);
+  const llm::Tensor logits = model.forward(ids, cache, [&](const std::string& name, const llm::Tensor& x) {
+    w.add(name, {x.shape()[0], x.shape()[1]}, x.values().data());
+  });
+  w.add("logits", {c.vocab, ids.size()}, logits.values().data());
+  cache.reset();
+  const auto gen = model.generate_greedy(ids, n_greedy, cache);
+  std::vector<float> gen_f(gen.begin(), gen.end());
+  w.add("greedy", {gen.size()}, gen_f.data());
+  w.save(out_path);
+  std::printf("%zu prompt tokens, %zu layers, greedy: %s\n", ids.size(), c.n_layer, tok.decode(gen).c_str());
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -112,6 +166,8 @@ int main(int argc, char** argv) {
     if (argc == 4 && std::strcmp(argv[1], "tokenize") == 0) return tokenize(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && std::strcmp(argv[1], "generate") == 0)
       return generate(argv[2], argv[3], argc == 5 ? static_cast<std::size_t>(std::stoul(argv[4])) : 32);
+    if ((argc == 5 || argc == 6) && std::strcmp(argv[1], "dump") == 0)
+      return dump(argv[2], argv[3], argv[4], argc == 6 ? static_cast<std::size_t>(std::stoul(argv[5])) : 16);
     return argc == 1 ? (usage(), 0) : usage();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

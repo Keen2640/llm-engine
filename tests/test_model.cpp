@@ -1,12 +1,15 @@
 // Qwen2 forward pass vs the NumPy reference (tests/ref/gen_qwen2.py) on a tiny random model
 // with the real architecture: GQA, Q/K/V biases, RoPE, SwiGLU, tied embeddings, F16 weights.
+#include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include "fixtures.h"
 #include "gguf_writer.h"
 #include "llm/gguf.h"
 #include "llm/model.h"
+#include "llm/ops.h"
 #include "llm/tokenizer.h"
 #include "test.h"
 
@@ -85,6 +88,33 @@ TEST(model_greedy_decoding_matches_reference) {
   EXPECT_EQ(cache.size(), std::size_t{8 + 11});  // the last generated token isn't fed back
   cache.reset();
   EXPECT_TRUE(model().generate_greedy(ids("prompt"), 12, cache) == ids("greedy"));  // reset reuses the cache
+}
+
+TEST(model_activation_hook_sees_every_layer_without_changing_logits) {
+  const auto prompt = ids("prompt");
+  const auto& c = model().config();
+  std::vector<std::string> names;
+  std::vector<llm::Tensor> acts;
+  llm::KVCache with_hook(c, 64), without(c, 64);
+  const llm::Tensor a = model().forward(prompt, with_hook, [&](const std::string& name, const llm::Tensor& x) {
+    names.push_back(name);
+    acts.push_back(x);  // a copy: the engine reuses its buffers
+  });
+  const llm::Tensor b = model().forward(prompt, without);
+  std::string joined;
+  for (const auto& n : names) joined += n + " ";
+  EXPECT_EQ(joined, std::string("embed layer.0 layer.1 norm "));
+  for (const auto& t : acts) EXPECT_EQ(t.shape(), (llm::Shape{c.d_model, prompt.size()}));
+  EXPECT_TRUE(a.values() == b.values());
+  // "embed" is the tokens' embedding rows, "norm" is RMSNorm(last layer) with output_norm.weight
+  const auto emb = llm::f32_view(file().tensor("token_embd.weight"));
+  for (std::size_t i = 0; i < c.d_model; ++i)
+    EXPECT_EQ(acts[0].view().at(i, 0), emb.data()[static_cast<std::size_t>(prompt[0]) * c.d_model + i]);
+  llm::Tensor w(llm::Shape{c.d_model}), normed(llm::Shape{c.d_model, prompt.size()});
+  const auto wv = llm::f32_view(file().tensor("output_norm.weight"));
+  std::copy(wv.data(), wv.data() + c.d_model, w.values().data());
+  llm::rms_norm(acts[2].view(), w.view(), c.rms_eps, normed.view());
+  EXPECT_TRUE(normed.values() == acts[3].values());
 }
 
 TEST(model_rejects_bad_inputs) {
