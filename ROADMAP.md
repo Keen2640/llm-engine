@@ -23,7 +23,7 @@ measured in this repo with the command to reproduce it.
 
 ## Phase 3: make it fast
 - [x] SIMD (AVX2 + FMA, chosen at run time) and cache-blocked matmul, benchmarked against the reference version
-- [ ] NEON version of the matmul kernel (test on an ARM CI runner)
+- [x] NEON version of the matmul kernel (tested natively on GitHub's ARM runner, plus qemu locally)
 - [ ] Q8_0 and Q4_0 quantization with dequantization inside the matmul; accuracy and speed numbers
 - [ ] Multithreading across rows/heads; scaling numbers
 - [ ] Benchmarks vs llama.cpp on the same machine: tokens/s, time to first token, memory

@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
       llm::Tensor x{llm::Shape{c.in, n}}, ref{llm::Shape{c.out, n}}, y{llm::Shape{c.out, n}};
       for (float& v : x.values()) v = rnd();
       double ref_s = 0.0;
-      for (auto impl : {llm::MatmulImpl::Reference, llm::MatmulImpl::Avx2}) {
+      for (auto impl : llm::kMatmulImpls) {
         if (!llm::matmul_supported(impl)) continue;
         llm::Tensor& out = impl == llm::MatmulImpl::Reference ? ref : y;
         const double s = median_seconds(reps, [&] { llm::matmul_with(impl, W.view(), x.view(), out.view()); });

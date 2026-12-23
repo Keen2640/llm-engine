@@ -26,7 +26,10 @@ void matmul(TensorView<const float> W, TensorView<const float> x, TensorView<flo
 enum class MatmulImpl {
   Reference,  // plain triple loop, one dot product at a time: the correctness baseline
   Avx2,       // x86-64 AVX2 + FMA, register-blocked over 4 tokens, cache-blocked over W rows
+  Neon,       // AArch64 NEON, same blocking with 4-wide registers
 };
+// Every kernel, for tests and benchmarks that want to try them all.
+inline constexpr MatmulImpl kMatmulImpls[] = {MatmulImpl::Reference, MatmulImpl::Avx2, MatmulImpl::Neon};
 // Run a specific kernel (tests and benchmarks). Throws if the CPU doesn't support it.
 void matmul_with(MatmulImpl impl, TensorView<const float> W, TensorView<const float> x, TensorView<float> y);
 bool matmul_supported(MatmulImpl impl);

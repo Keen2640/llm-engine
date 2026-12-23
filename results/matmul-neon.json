@@ -1,0 +1,160 @@
+{
+ "date": "2026-12-23",
+ "machine": "GitHub Actions ubuntu-24.04-arm runner, single thread, GCC Release (CI job arm64-gcc-release, run 51323482361)",
+ "reproduce": [
+  "on an AArch64 machine: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build && build/llm_bench 5"
+ ],
+ "kernel_benchmark": [
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 0.483,
+   "gflops": 3.32,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "neon",
+   "median_ms": 0.068,
+   "gflops": 23.74,
+   "speedup": 7.1
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 30.848,
+   "gflops": 3.33,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "neon",
+   "median_ms": 3.099,
+   "gflops": 33.16,
+   "speedup": 10.0
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 0.069,
+   "gflops": 3.34,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "neon",
+   "median_ms": 0.01,
+   "gflops": 24.11,
+   "speedup": 7.2
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 4.393,
+   "gflops": 3.34,
+   "speedup": 1.0
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "neon",
+   "median_ms": 0.44,
+   "gflops": 33.38,
+   "speedup": 10.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 2.742,
+   "gflops": 3.18,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "neon",
+   "median_ms": 0.456,
+   "gflops": 19.11,
+   "speedup": 6.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 168.441,
+   "gflops": 3.31,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "neon",
+   "median_ms": 17.606,
+   "gflops": 31.68,
+   "speedup": 9.6
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 3.042,
+   "gflops": 2.87,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "neon",
+   "median_ms": 0.507,
+   "gflops": 17.2,
+   "speedup": 6.0
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 176.48,
+   "gflops": 3.16,
+   "speedup": 1.0
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "neon",
+   "median_ms": 17.957,
+   "gflops": 31.07,
+   "speedup": 9.8
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 87.364,
+   "gflops": 3.12,
+   "speedup": 1.0
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "neon",
+   "median_ms": 21.287,
+   "gflops": 12.79,
+   "speedup": 4.1
+  }
+ ],
+ "reference_check_arm64": {
+  "how": "cross-compiled with aarch64-linux-gnu-g++ 13, run under qemu-aarch64; llm dump on Qwen2.5-0.5B-Instruct (HF checkpoint, BF16) then tests/ref/check_qwen2.py --hf",
+  "prompt": "The capital of France is",
+  "worst_rel_error": 7.33e-06,
+  "top1_agree": "5/5",
+  "greedy_identical": true
+ }
+}

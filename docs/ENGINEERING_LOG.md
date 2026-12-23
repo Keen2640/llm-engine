@@ -396,3 +396,63 @@ for blocked summation and a good sign the kernel isn't hiding anything.
 
 **Verified:** 49 unit tests + 7 CLI/bench tests (GCC Release), 49 + 6 under
 GCC and Clang with ASan/UBSan.
+
+## 2026-12-23: NEON matmul for AArch64, tested on a real ARM runner
+
+**Goal:** the same fast path on ARM (Apple Silicon, Graviton, phones), so the
+engine isn't an x86-only result.
+
+**What I built:**
+- `src/llm/matmul.cpp` has a NEON kernel next to the AVX2 one. The
+  matrix-vector path for one token uses 4 accumulators of 4 lanes, 16 floats per
+  step. The 4-token kernel does two 4-wide steps per iteration, so 8 independent
+  FMAs are in flight, which is enough to cover FMA latency on common cores.
+- The cache blocking (L2-sized tiles of W rows, 4 tokens per W load) moved into
+  one template, `matmul_blocked<Dot1, Dot4>`. Both architectures now share it,
+  so only the two dot products differ.
+- NEON is part of base AArch64, so there is no run-time check: on ARM, `matmul()`
+  always uses it.
+
+**Testing without an ARM machine, then on one:**
+- Locally I cross-compiled with `aarch64-linux-gnu-g++` 13 and ran the whole
+  suite under `qemu-aarch64` (CMake's `CMAKE_CROSSCOMPILING_EMULATOR`, so
+  `ctest` just works). All 49 unit tests and 7 CLI/bench tests pass. The
+  kernel tests now run every kernel the CPU supports.
+- CI now has two jobs on GitHub's `ubuntu-24.04-arm` runners: GCC Release, and
+  Clang Debug with ASan/UBSan. The release job runs `llm_bench 5` and posts the
+  table in the job summary.
+- I also ran the real Qwen2.5-0.5B through the ARM build under qemu:
+  `check_qwen2.py` passes with a worst layer error of 7.3e-6, 5/5 top-1 and
+  8/8 greedy tokens identical, the same as AVX2.
+
+**A planted bug that didn't fail, and why:** my first planted bug skipped the
+NEON 4-token kernel's 4-wide remainder loop. No test failed, and that was
+correct: the scalar tail loop after it still covers those elements, so the
+result didn't change. Dropping the scalar tail instead fails 436 checks. A
+planted bug only proves something if the code is actually wrong.
+
+**Kernel speed on the ARM runner** (single thread, `results/matmul-neon.json`):
+
+| shape (in × out) | 1 token | 64 tokens |
+|---|---|---|
+| 896 × 896 (attention q/o) | 7.1x, 24 GFLOP/s | 10.0x, 33 GFLOP/s |
+| 896 × 128 (attention k/v) | 7.2x, 24 GFLOP/s | 10.0x, 33 GFLOP/s |
+| 896 × 4864 (ffn gate/up) | 6.0x, 19 GFLOP/s | 9.6x, 32 GFLOP/s |
+| 4864 × 896 (ffn down) | 6.0x, 17 GFLOP/s | 9.8x, 31 GFLOP/s |
+| 896 × 151936 (logits) | 4.1x, 13 GFLOP/s | (not needed) |
+
+**Comparing the two machines** (different hardware, so this is about shape, not
+which is faster):
+- *Prefill:* NEON's 64-token kernel is flat at about 31-33 GFLOP/s across all
+  shapes. On x86, AVX2 dropped to 24 GFLOP/s on ffn down, where 4 token vectors
+  overflow L1. This core keeps up, consistent with a larger L1 data cache.
+- *Decoding:* single-token matmuls do relatively better on the ARM runner. The
+  logits matmul (545 MB of weights) takes 21 ms against 67 ms on the x86 VM,
+  about 26 GB/s vs 8 GB/s. Decoding is memory-bound, so the runner's memory
+  bandwidth shows directly.
+- I'm not timing end-to-end generation on the runner: that would mean
+  downloading the 1 GB model in CI, and the kernel table already covers what
+  changed.
+
+**Next:** Q8_0 / Q4_0 quantization, which cuts the bytes per token, the actual
+limit on decoding on both machines.

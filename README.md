@@ -11,7 +11,9 @@ worst relative error 2.9e-5 across 24 layers on five prompts, every top-1 predic
 greedy token identical, and the tokenizer identical to Hugging Face's on 2,671 texts
 ([results](results/qwen2.5-0.5b-reference-check.json)). Speed work has started: an AVX2 matmul chosen at run
 time makes decoding 3.4x faster (1.4 → 4.8 tok/s, single thread, float32 weights) and a 75-token prefill 16x faster
-([benchmark](results/matmul-avx2.json)). Quantization and threads come next. See [ROADMAP.md](ROADMAP.md)
+([benchmark](results/matmul-avx2.json)). On ARM a NEON kernel does the same, 6-10x faster than the plain
+loop on GitHub's ARM runner ([benchmark](results/matmul-neon.json)); CI tests both architectures. Quantization and
+threads come next. See [ROADMAP.md](ROADMAP.md)
 for what's done and what's next, and [docs/ENGINEERING_LOG.md](docs/ENGINEERING_LOG.md)
 for decisions, bugs and measurements along the way.
 
