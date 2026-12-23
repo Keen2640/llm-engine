@@ -8,7 +8,7 @@ on:
 jobs:
   build-test:
     name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -17,6 +17,9 @@ jobs:
           - { name: clang-release, cxx: clang++, build_type: Release, sanitize: "OFF" }
           - { name: gcc-asan-ubsan, cxx: g++, build_type: Debug, sanitize: "ON" }
           - { name: clang-asan-ubsan, cxx: clang++, build_type: Debug, sanitize: "ON" }
+          # AArch64: the NEON matmul kernel runs natively here
+          - { name: arm64-gcc-release, os: ubuntu-24.04-arm, cxx: g++, build_type: Release, sanitize: "OFF", bench: true }
+          - { name: arm64-clang-asan-ubsan, os: ubuntu-24.04-arm, cxx: clang++, build_type: Debug, sanitize: "ON" }
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
@@ -31,6 +34,9 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Matmul benchmark (kernel speed on this runner)
+        if: ${{ matrix.bench }}
+        run: ./build/llm_bench 5 | tee bench.txt && echo '```' >> "$GITHUB_STEP_SUMMARY" && cat bench.txt >> "$GITHUB_STEP_SUMMARY" && echo '```' >> "$GITHUB_STEP_SUMMARY"
 
   reference-fixtures:
     # The C++ ops tests compare against tests/fixtures/ops.bin; check it still matches a fresh NumPy run.
