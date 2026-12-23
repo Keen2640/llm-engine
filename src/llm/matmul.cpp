@@ -13,7 +13,8 @@
 //    kernel streams W once with 4 independent accumulators per row to hide FMA latency.
 //
 // The AVX2 kernel is compiled with a target attribute and chosen at run time, so one binary runs
-// on any x86-64 CPU and takes the fast path where it can.
+// on any x86-64 CPU and takes the fast path where it can. On AArch64, NEON is part of the base
+// architecture, so the NEON kernel (same blocking, 4-wide registers) is always available there.
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -26,21 +27,29 @@
 #define LLM_HAVE_AVX2_KERNEL 1
 #include <immintrin.h>
 #endif
+#if defined(__aarch64__)
+#define LLM_HAVE_NEON_KERNEL 1
+#include <arm_neon.h>
+#endif
 
 namespace llm {
 
 namespace {
 
 void check_shapes(TensorView<const float> W, TensorView<const float> x, TensorView<float> y) {
-  LLM_CHECK(W.shape().rank() == 2 && x.shape().rank() == 2 && y.shape().rank() == 2, "matmul needs 2-D tensors");
+  LLM_CHECK(W.shape().rank() == 2 && x.shape().rank() == 2 && y.shape().rank() == 2,
+            "matmul needs 2-D tensors");
   const std::size_t in = W.shape()[0], out = W.shape()[1], n = x.shape()[1];
-  LLM_CHECK(x.shape()[0] == in, "matmul: x width " + std::to_string(x.shape()[0]) + " != W input " + std::to_string(in));
+  LLM_CHECK(x.shape()[0] == in,
+            "matmul: x width " + std::to_string(x.shape()[0]) + " != W input " + std::to_string(in));
   LLM_CHECK(y.shape()[0] == out && y.shape()[1] == n, "matmul: y must be {" + std::to_string(out) + ", " +
-                                                          std::to_string(n) + "}, got " + y.shape().to_string());
+                                                          std::to_string(n) + "}, got " +
+                                                          y.shape().to_string());
   LLM_CHECK(W.is_contiguous() && x.is_contiguous() && y.is_contiguous(), "matmul needs contiguous tensors");
 }
 
-void matmul_reference(const float* W, const float* x, float* y, std::size_t in, std::size_t out, std::size_t n) {
+void matmul_reference(const float* W, const float* x, float* y, std::size_t in, std::size_t out,
+                      std::size_t n) {
   for (std::size_t t = 0; t < n; ++t) {
     const float* xt = x + t * in;
     for (std::size_t o = 0; o < out; ++o) {
@@ -78,8 +87,8 @@ __attribute__((target("avx2,fma"))) float dot1(const float* w, const float* x, s
 }
 
 // One W row against 4 tokens: the W values are loaded once and used 4 times.
-__attribute__((target("avx2,fma"))) void dot4(const float* w, const float* x0, const float* x1, const float* x2,
-                                               const float* x3, std::size_t in, float* r) {
+__attribute__((target("avx2,fma"))) void dot4(const float* w, const float* x0, const float* x1,
+                                              const float* x2, const float* x3, std::size_t in, float* r) {
   __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;
   std::size_t i = 0;
   for (; i + 8 <= in; i += 8) {
@@ -101,9 +110,73 @@ __attribute__((target("avx2,fma"))) void dot4(const float* w, const float* x0, c
   }
 }
 
-void matmul_avx2(const float* W, const float* x, float* y, std::size_t in, std::size_t out, std::size_t n) {
+#endif  // LLM_HAVE_AVX2_KERNEL
+
+#ifdef LLM_HAVE_NEON_KERNEL
+
+// One W row against one token: 4 accumulators of 4 lanes, 16 floats per step.
+float dot1_neon(const float* w, const float* x, std::size_t in) {
+  float32x4_t a0 = vdupq_n_f32(0.0f), a1 = a0, a2 = a0, a3 = a0;
+  std::size_t i = 0;
+  for (; i + 16 <= in; i += 16) {
+    a0 = vfmaq_f32(a0, vld1q_f32(w + i), vld1q_f32(x + i));
+    a1 = vfmaq_f32(a1, vld1q_f32(w + i + 4), vld1q_f32(x + i + 4));
+    a2 = vfmaq_f32(a2, vld1q_f32(w + i + 8), vld1q_f32(x + i + 8));
+    a3 = vfmaq_f32(a3, vld1q_f32(w + i + 12), vld1q_f32(x + i + 12));
+  }
+  for (; i + 4 <= in; i += 4) a0 = vfmaq_f32(a0, vld1q_f32(w + i), vld1q_f32(x + i));
+  float acc = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+  for (; i < in; ++i) acc += w[i] * x[i];
+  return acc;
+}
+
+// One W row against 4 tokens: each W load feeds 4 FMAs. Two steps per iteration (8 floats) keep
+// 8 independent accumulators in flight, enough to cover FMA latency on common cores.
+void dot4_neon(const float* w, const float* x0, const float* x1, const float* x2, const float* x3,
+               std::size_t in, float* r) {
+  float32x4_t a0 = vdupq_n_f32(0.0f), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+  std::size_t i = 0;
+  for (; i + 8 <= in; i += 8) {
+    const float32x4_t w0 = vld1q_f32(w + i), w1 = vld1q_f32(w + i + 4);
+    a0 = vfmaq_f32(a0, w0, vld1q_f32(x0 + i));
+    a1 = vfmaq_f32(a1, w0, vld1q_f32(x1 + i));
+    a2 = vfmaq_f32(a2, w0, vld1q_f32(x2 + i));
+    a3 = vfmaq_f32(a3, w0, vld1q_f32(x3 + i));
+    b0 = vfmaq_f32(b0, w1, vld1q_f32(x0 + i + 4));
+    b1 = vfmaq_f32(b1, w1, vld1q_f32(x1 + i + 4));
+    b2 = vfmaq_f32(b2, w1, vld1q_f32(x2 + i + 4));
+    b3 = vfmaq_f32(b3, w1, vld1q_f32(x3 + i + 4));
+  }
+  for (; i + 4 <= in; i += 4) {
+    const float32x4_t w0 = vld1q_f32(w + i);
+    a0 = vfmaq_f32(a0, w0, vld1q_f32(x0 + i));
+    a1 = vfmaq_f32(a1, w0, vld1q_f32(x1 + i));
+    a2 = vfmaq_f32(a2, w0, vld1q_f32(x2 + i));
+    a3 = vfmaq_f32(a3, w0, vld1q_f32(x3 + i));
+  }
+  r[0] = vaddvq_f32(vaddq_f32(a0, b0));
+  r[1] = vaddvq_f32(vaddq_f32(a1, b1));
+  r[2] = vaddvq_f32(vaddq_f32(a2, b2));
+  r[3] = vaddvq_f32(vaddq_f32(a3, b3));
+  for (; i < in; ++i) {
+    r[0] += w[i] * x0[i];
+    r[1] += w[i] * x1[i];
+    r[2] += w[i] * x2[i];
+    r[3] += w[i] * x3[i];
+  }
+}
+
+#endif  // LLM_HAVE_NEON_KERNEL
+
+// The blocking shared by the SIMD kernels: L2-sized tiles of W rows, 4 tokens at a time, and a
+// plain matrix-vector loop for a single token. Dot1/Dot4 are the architecture's dot products.
+template <float (*Dot1)(const float*, const float*, std::size_t),
+          void (*Dot4)(const float*, const float*, const float*, const float*, const float*, std::size_t,
+                       float*)>
+void matmul_blocked(const float* W, const float* x, float* y, std::size_t in, std::size_t out,
+                    std::size_t n) {
   if (n == 1) {  // decoding: matrix-vector, stream W once
-    for (std::size_t o = 0; o < out; ++o) y[o] = dot1(W + o * in, x, in);
+    for (std::size_t o = 0; o < out; ++o) y[o] = Dot1(W + o * in, x, in);
     return;
   }
   // Rows per tile: about 256 KiB of W, so a tile stays in L2 while all token blocks use it.
@@ -115,16 +188,14 @@ void matmul_avx2(const float* W, const float* x, float* y, std::size_t in, std::
       const float* x0 = x + t * in;
       for (std::size_t o = o0; o < o1; ++o) {
         float r[4];
-        dot4(W + o * in, x0, x0 + in, x0 + 2 * in, x0 + 3 * in, in, r);
+        Dot4(W + o * in, x0, x0 + in, x0 + 2 * in, x0 + 3 * in, in, r);
         for (std::size_t k = 0; k < 4; ++k) y[(t + k) * out + o] = r[k];
       }
     }
     for (std::size_t t = n4; t < n; ++t)  // leftover tokens (n not a multiple of 4)
-      for (std::size_t o = o0; o < o1; ++o) y[t * out + o] = dot1(W + o * in, x + t * in, in);
+      for (std::size_t o = o0; o < o1; ++o) y[t * out + o] = Dot1(W + o * in, x + t * in, in);
   }
 }
-
-#endif  // LLM_HAVE_AVX2_KERNEL
 
 }  // namespace
 
@@ -138,27 +209,50 @@ bool matmul_supported(MatmulImpl impl) {
 #else
       return false;
 #endif
+    case MatmulImpl::Neon:
+#ifdef LLM_HAVE_NEON_KERNEL
+      return true;  // AArch64 always has NEON (Advanced SIMD)
+#else
+      return false;
+#endif
   }
   return false;
 }
 
-const char* matmul_name(MatmulImpl impl) { return impl == MatmulImpl::Avx2 ? "avx2" : "reference"; }
+const char* matmul_name(MatmulImpl impl) {
+  switch (impl) {
+    case MatmulImpl::Avx2:
+      return "avx2";
+    case MatmulImpl::Neon:
+      return "neon";
+    case MatmulImpl::Reference:
+      break;
+  }
+  return "reference";
+}
 
 MatmulImpl matmul_default() {
   static const MatmulImpl chosen = [] {
     const char* env = std::getenv("LLM_MATMUL");
     if (env && std::strcmp(env, "reference") == 0) return MatmulImpl::Reference;
-    return matmul_supported(MatmulImpl::Avx2) ? MatmulImpl::Avx2 : MatmulImpl::Reference;
+    for (auto impl : {MatmulImpl::Avx2, MatmulImpl::Neon})
+      if (matmul_supported(impl)) return impl;
+    return MatmulImpl::Reference;
   }();
   return chosen;
 }
 
 void matmul_with(MatmulImpl impl, TensorView<const float> W, TensorView<const float> x, TensorView<float> y) {
   check_shapes(W, x, y);
-  LLM_CHECK(matmul_supported(impl), std::string("matmul kernel '") + matmul_name(impl) + "' is not supported on this CPU");
+  LLM_CHECK(matmul_supported(impl),
+            std::string("matmul kernel '") + matmul_name(impl) + "' is not supported on this CPU");
   const std::size_t in = W.shape()[0], out = W.shape()[1], n = x.shape()[1];
 #ifdef LLM_HAVE_AVX2_KERNEL
-  if (impl == MatmulImpl::Avx2) return matmul_avx2(W.data(), x.data(), y.data(), in, out, n);
+  if (impl == MatmulImpl::Avx2) return matmul_blocked<dot1, dot4>(W.data(), x.data(), y.data(), in, out, n);
+#endif
+#ifdef LLM_HAVE_NEON_KERNEL
+  if (impl == MatmulImpl::Neon)
+    return matmul_blocked<dot1_neon, dot4_neon>(W.data(), x.data(), y.data(), in, out, n);
 #endif
   matmul_reference(W.data(), x.data(), y.data(), in, out, n);
 }
