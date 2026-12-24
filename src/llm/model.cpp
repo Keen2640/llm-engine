@@ -34,6 +34,25 @@ Tensor load_weight(const GGUFFile& f, const std::string& name, const Shape& want
   return out;
 }
 
+// A weight matrix: quantized blocks straight from the file, or float32 (quantized now if asked).
+Weight load_matrix(const GGUFFile& f, const std::string& name, const Shape& want, const LoadOptions& opt) {
+  const TensorInfo& t = f.tensor(name);
+  Weight w;
+  if (t.type == TensorType::Q8_0 || t.type == TensorType::Q4_0) {
+    const Shape got = shape_of(t);
+    LLM_CHECK(got == want, "tensor " + name + " has shape " + got.to_string() + ", expected " + want.to_string());
+    w.q = QMatrix::from_blocks(t.type == TensorType::Q8_0 ? QuantType::Q8_0 : QuantType::Q4_0, want[0], want[1],
+                               t.data, t.n_bytes);
+    return w;
+  }
+  w.f = load_weight(f, name, want);
+  if (opt.quantize) {
+    w.q = QMatrix::quantize(w.f.view(), opt.quant);
+    w.f = Tensor();  // keep only the quantized copy
+  }
+  return w;
+}
+
 }  // namespace
 
 Qwen2Config Qwen2Config::from_gguf(const GGUFFile& f) {
@@ -64,41 +83,59 @@ KVCache::KVCache(const Qwen2Config& c, std::size_t max_tokens)
   LLM_CHECK(max_tokens > 0, "KV cache needs room for at least one token");
 }
 
-Qwen2Model Qwen2Model::load(const GGUFFile& f) {
+Qwen2Model Qwen2Model::load(const GGUFFile& f, const LoadOptions& opt) {
   Qwen2Model m;
   m.cfg_ = Qwen2Config::from_gguf(f);
   const auto& c = m.cfg_;
   const std::size_t q_dim = c.n_head * c.head_dim, kv_dim = c.n_kv_head * c.head_dim;
-  m.embed_ = load_weight(f, "token_embd.weight", Shape{c.d_model, c.vocab});
+  m.embed_ = load_matrix(f, "token_embd.weight", Shape{c.d_model, c.vocab}, opt);
   m.out_norm_ = load_weight(f, "output_norm.weight", Shape{c.d_model});
-  if (f.find_tensor("output.weight")) m.out_ = load_weight(f, "output.weight", Shape{c.d_model, c.vocab});
+  if (f.find_tensor("output.weight")) m.out_ = load_matrix(f, "output.weight", Shape{c.d_model, c.vocab}, opt);
   for (std::size_t i = 0; i < c.n_layer; ++i) {
     const std::string p = "blk." + std::to_string(i) + ".";
     Layer L;
     L.attn_norm = load_weight(f, p + "attn_norm.weight", Shape{c.d_model});
-    L.wq = load_weight(f, p + "attn_q.weight", Shape{c.d_model, q_dim});
+    L.wq = load_matrix(f, p + "attn_q.weight", Shape{c.d_model, q_dim}, opt);
     L.bq = load_weight(f, p + "attn_q.bias", Shape{q_dim});
-    L.wk = load_weight(f, p + "attn_k.weight", Shape{c.d_model, kv_dim});
+    L.wk = load_matrix(f, p + "attn_k.weight", Shape{c.d_model, kv_dim}, opt);
     L.bk = load_weight(f, p + "attn_k.bias", Shape{kv_dim});
-    L.wv = load_weight(f, p + "attn_v.weight", Shape{c.d_model, kv_dim});
+    L.wv = load_matrix(f, p + "attn_v.weight", Shape{c.d_model, kv_dim}, opt);
     L.bv = load_weight(f, p + "attn_v.bias", Shape{kv_dim});
-    L.wo = load_weight(f, p + "attn_output.weight", Shape{q_dim, c.d_model});
+    L.wo = load_matrix(f, p + "attn_output.weight", Shape{q_dim, c.d_model}, opt);
     L.ffn_norm = load_weight(f, p + "ffn_norm.weight", Shape{c.d_model});
-    L.w_gate = load_weight(f, p + "ffn_gate.weight", Shape{c.d_model, c.ffn});
-    L.w_up = load_weight(f, p + "ffn_up.weight", Shape{c.d_model, c.ffn});
-    L.w_down = load_weight(f, p + "ffn_down.weight", Shape{c.ffn, c.d_model});
+    L.w_gate = load_matrix(f, p + "ffn_gate.weight", Shape{c.d_model, c.ffn}, opt);
+    L.w_up = load_matrix(f, p + "ffn_up.weight", Shape{c.d_model, c.ffn}, opt);
+    L.w_down = load_matrix(f, p + "ffn_down.weight", Shape{c.ffn, c.d_model}, opt);
     m.layers_.push_back(std::move(L));
   }
   return m;
 }
 
+namespace {
+std::size_t elems(const Weight& w) { return w.quantized() ? w.q.in() * w.q.out() : w.f.shape().n_elements(); }
+bool has(const Weight& w) { return w.quantized() || !w.f.values().empty(); }
+// y = W x, on whichever form the weight is stored in
+void mm(const Weight& w, TensorView<const float> x, TensorView<float> y) {
+  if (w.quantized()) matmul_q(w.q, x, y);
+  else matmul(w.f.view(), x, y);
+}
+}  // namespace
+
 std::size_t Qwen2Model::n_params() const {
-  std::size_t n = embed_.shape().n_elements() + out_norm_.shape().n_elements() +
-                  (out_.values().empty() ? 0 : out_.shape().n_elements());
-  for (const auto& L : layers_)
-    for (const Tensor* t : {&L.attn_norm, &L.wq, &L.bq, &L.wk, &L.bk, &L.wv, &L.bv, &L.wo, &L.ffn_norm, &L.w_gate,
-                            &L.w_up, &L.w_down})
-      n += t->shape().n_elements();
+  std::size_t n = elems(embed_) + out_norm_.shape().n_elements() + (has(out_) ? elems(out_) : 0);
+  for (const auto& L : layers_) {
+    for (const Tensor* t : {&L.attn_norm, &L.bq, &L.bk, &L.bv, &L.ffn_norm}) n += t->shape().n_elements();
+    for (const Weight* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down}) n += elems(*w);
+  }
+  return n;
+}
+
+std::size_t Qwen2Model::weight_bytes() const {
+  std::size_t n = embed_.n_bytes() + out_norm_.values().size() * sizeof(float) + (has(out_) ? out_.n_bytes() : 0);
+  for (const auto& L : layers_) {
+    for (const Tensor* t : {&L.attn_norm, &L.bq, &L.bk, &L.bv, &L.ffn_norm}) n += t->values().size() * sizeof(float);
+    for (const Weight* w : {&L.wq, &L.wk, &L.wv, &L.wo, &L.w_gate, &L.w_up, &L.w_down}) n += w->n_bytes();
+  }
   return n;
 }
 
@@ -128,8 +165,13 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, c
   Tensor x(Shape{c.d_model, T});
   for (std::size_t t = 0; t < T; ++t) {
     LLM_CHECK(tokens[t] >= 0 && static_cast<std::size_t>(tokens[t]) < c.vocab, "token id out of range");
-    const float* e = embed_.view().row(static_cast<std::size_t>(tokens[t]));
-    std::copy(e, e + c.d_model, x.view().row(t));
+    const auto id = static_cast<std::size_t>(tokens[t]);
+    if (embed_.quantized()) {
+      embed_.q.dequantize_row(id, x.view().row(t));
+    } else {
+      const float* e = embed_.f.view().row(id);
+      std::copy(e, e + c.d_model, x.view().row(t));
+    }
   }
   if (hook) hook("embed", x);
   std::vector<int64_t> pos(T);
@@ -144,9 +186,9 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, c
     const Layer& L = layers_[l];
     // --- attention ---
     rms_norm(x.view(), L.attn_norm.view(), c.rms_eps, h.view());
-    matmul(L.wq.view(), h.view(), q.view());
-    matmul(L.wk.view(), h.view(), k.view());
-    matmul(L.wv.view(), h.view(), v.view());
+    mm(L.wq, h.view(), q.view());
+    mm(L.wk, h.view(), k.view());
+    mm(L.wv, h.view(), v.view());
     add_bias(q, L.bq);
     add_bias(k, L.bk);
     add_bias(v, L.bv);
@@ -183,14 +225,14 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, c
         }
       }
     }
-    matmul(L.wo.view(), attn.view(), proj.view());
+    mm(L.wo, attn.view(), proj.view());
     add_into(x, proj);
     // --- feed-forward (SwiGLU) ---
     rms_norm(x.view(), L.ffn_norm.view(), c.rms_eps, h.view());
-    matmul(L.w_gate.view(), h.view(), gate.view());
-    matmul(L.w_up.view(), h.view(), up.view());
+    mm(L.w_gate, h.view(), gate.view());
+    mm(L.w_up, h.view(), up.view());
     swiglu(gate.view(), up.view(), gate.view());
-    matmul(L.w_down.view(), gate.view(), proj.view());
+    mm(L.w_down, gate.view(), proj.view());
     add_into(x, proj);
     if (hook) hook("layer." + std::to_string(l), x);
   }
@@ -199,7 +241,7 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, c
   rms_norm(x.view(), out_norm_.view(), c.rms_eps, h.view());
   if (hook) hook("norm", h);
   Tensor logits(Shape{c.vocab, T});
-  matmul((out_.values().empty() ? embed_ : out_).view(), h.view(), logits.view());
+  mm(has(out_) ? out_ : embed_, h.view(), logits.view());
   return logits;
 }
 

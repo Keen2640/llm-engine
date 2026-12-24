@@ -6,6 +6,8 @@ and randomly initialised weights:
   2 layers, d_model 64, 4 query heads + 2 key/value heads (grouped-query attention, head
   dim 16), feed-forward 128, Q/K/V biases, RoPE theta 1e6, tied input/output embeddings,
   feed-forward weights stored as F16 (the rest F32).
+Also tests/fixtures/tiny_qwen2_q8_0.gguf: the same model with every weight matrix stored as Q8_0
+blocks (quantized by llama.cpp's `gguf` package), to test loading quantized files.
 And tests/fixtures/tiny_qwen2_ref.bin ("LTF1" arrays): the prompt, logits at every prompt
 position, and a 12-token greedy continuation, all from the NumPy forward pass below, which
 follows the Hugging Face Qwen2 implementation (float64).
@@ -27,6 +29,7 @@ import gen_tokenizer as tk  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 GGUF_OUT = ROOT / "tests" / "fixtures" / "tiny_qwen2.gguf"
+GGUF_Q8_OUT = ROOT / "tests" / "fixtures" / "tiny_qwen2_q8_0.gguf"
 REF_OUT = ROOT / "tests" / "fixtures" / "tiny_qwen2_ref.bin"
 
 CFG = dict(n_layer=2, d=64, n_head=4, n_kv=2, ffn=128, theta=1_000_000.0, eps=1e-6, ctx=128)
@@ -98,7 +101,7 @@ def forward(W, ids):
 
 # ---- GGUF writer (model + tokenizer) -------------------------------------------------------
 
-def gguf(W, tokens, types, merges):
+def gguf(W, tokens, types, merges, q8=False):
     kvs = []
     def s(x):
         b = x.encode("utf-8"); return struct.pack("<Q", len(b)) + b
@@ -125,8 +128,13 @@ def gguf(W, tokens, types, merges):
 
     infos, blobs, off = [], [], 0
     for name, a in W.items():
-        data = np.ascontiguousarray(a).tobytes()
-        ttype = 1 if a.dtype == np.float16 else 0
+        if q8 and a.ndim == 2:
+            from gguf import GGMLQuantizationType, quants  # only needed for the quantized fixture
+            data = quants.quantize(a.astype(np.float32), GGMLQuantizationType.Q8_0).tobytes()
+            ttype = 8
+        else:
+            data = np.ascontiguousarray(a).tobytes()
+            ttype = 1 if a.dtype == np.float16 else 0
         dims = a.shape[::-1]  # ggml order: innermost first
         infos.append(s(name) + struct.pack("<I", len(dims)) + struct.pack(f"<{len(dims)}Q", *dims) + struct.pack("<IQ", ttype, off))
         pad = (-len(data)) % 32
@@ -151,7 +159,8 @@ def build():
         "logits": logits.astype(np.float32),  # [T, vocab]
         "greedy": np.array(seq[len(prompt):], dtype=np.float32),
     }
-    return {GGUF_OUT: gguf(W, tokens, types, merges), REF_OUT: gen_ops.encode(ref)}
+    return {GGUF_OUT: gguf(W, tokens, types, merges), GGUF_Q8_OUT: gguf(W, tokens, types, merges, q8=True),
+            REF_OUT: gen_ops.encode(ref)}
 
 
 if __name__ == "__main__":
@@ -160,9 +169,9 @@ if __name__ == "__main__":
     args = ap.parse_args()
     files = build()
     if args.check:
-        g = files[GGUF_OUT]
-        if not GGUF_OUT.exists() or GGUF_OUT.read_bytes() != g:
-            sys.exit("tiny_qwen2.gguf is out of date")
+        for path in (GGUF_OUT, GGUF_Q8_OUT):
+            if not path.exists() or path.read_bytes() != files[path]:
+                sys.exit(f"{path.name} is out of date")
         old, new = gen_ops.decode(REF_OUT.read_bytes()), gen_ops.decode(files[REF_OUT])
         if set(old) != set(new) or any(not np.allclose(old[k], new[k], rtol=1e-6, atol=1e-6) for k in new):
             sys.exit("tiny_qwen2_ref.bin differs from a fresh NumPy run")
