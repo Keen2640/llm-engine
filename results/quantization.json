@@ -1,0 +1,387 @@
+{
+ "date": "2026-12-24",
+ "machine": "cloud VM, Intel Xeon @ 2.60 GHz, 4 vCPUs (shared, timings vary run to run), single thread, GCC 13 Release",
+ "model": "Qwen2.5-0.5B-Instruct, Hugging Face checkpoint converted by tools/hf_to_gguf.py (BF16, sha256 89070493...cd1d48f), quantized while loading (--quant)",
+ "reproduce": [
+  "build/llm generate model.gguf \"The capital of France is\" 32 [--quant q8_0|q4_0]",
+  "build/llm dump model.gguf \"$(cat results/quality_text.txt)\" out.bin 0 [--quant ...]; python3 tests/ref/quant_quality.py f32.bin q8_0.bin q4_0.bin",
+  "build/llm_bench 3"
+ ],
+ "weights_mib": {
+  "f32": 1885,
+  "q8_0": 501,
+  "q4_0": 265
+ },
+ "decode_tok_s_median_of_3": {
+  "f32": 5.0,
+  "q8_0": 12.3,
+  "q4_0": 14.7,
+  "runs": {
+   "f32": [
+    5.1,
+    5.0,
+    5.0
+   ],
+   "q8_0": [
+    11.6,
+    12.3,
+    12.4
+   ],
+   "q4_0": [
+    16.9,
+    14.7,
+    11.0
+   ]
+  }
+ },
+ "prefill_75_tokens_tok_s_median_of_3": {
+  "f32": 31.8,
+  "q8_0": 42.2,
+  "q4_0": 40.7
+ },
+ "quality_on_results_quality_text": {
+  "text": "results/quality_text.txt (first 2,044 characters of ember-gs docs/FLEET.md), 566 tokens",
+  "runs": [
+   {
+    "name": "f32",
+    "perplexity": 37.20252845609493,
+    "kl": 0.0,
+    "top1_agree": 1.0
+   },
+   {
+    "name": "q8_0",
+    "perplexity": 37.2995771225572,
+    "kl": 0.0027340077767741087,
+    "top1_agree": 0.9646017699115044
+   },
+   {
+    "name": "q4_0",
+    "perplexity": 44.400668063922986,
+    "kl": 0.2072973769608853,
+    "top1_agree": 0.7539823008849558
+   }
+  ]
+ },
+ "vs_float64_reference_capital_of_france": {
+  "q8_0": {
+   "layer0_rel_error": 0.0118,
+   "logits_rel_error": 0.0554,
+   "top1_agree": "5/5",
+   "greedy_identical": "8/16 (identical prefix)"
+  },
+  "q4_0": {
+   "layer0_rel_error": 0.108,
+   "logits_rel_error": 0.481,
+   "top1_agree": "4/5",
+   "greedy_identical": "8/16 (identical prefix)"
+  }
+ },
+ "kernel_benchmark": [
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 1.023,
+   "gflops": 1.57,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 0.164,
+   "gflops": 9.78,
+   "speedup_vs_reference": 6.2
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "q8_0 avx2",
+   "median_ms": 0.087,
+   "gflops": 18.51,
+   "speedup_vs_reference": 11.8,
+   "rel_error_vs_f32": 0.0055
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 1,
+   "kernel": "q4_0 avx2",
+   "median_ms": 0.128,
+   "gflops": 12.56,
+   "speedup_vs_reference": 8.0,
+   "rel_error_vs_f32": 0.068
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 69.358,
+   "gflops": 1.48,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 4.234,
+   "gflops": 24.27,
+   "speedup_vs_reference": 16.4
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "q8_0 avx2",
+   "median_ms": 4.394,
+   "gflops": 23.39,
+   "speedup_vs_reference": 15.8,
+   "rel_error_vs_f32": 0.0053
+  },
+  {
+   "shape": "attn q/o 896x896",
+   "n": 64,
+   "kernel": "q4_0 avx2",
+   "median_ms": 4.637,
+   "gflops": 22.16,
+   "speedup_vs_reference": 15.0,
+   "rel_error_vs_f32": 0.065
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 0.16,
+   "gflops": 1.44,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 0.011,
+   "gflops": 21.36,
+   "speedup_vs_reference": 14.9
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "q8_0 avx2",
+   "median_ms": 0.022,
+   "gflops": 10.32,
+   "speedup_vs_reference": 7.2,
+   "rel_error_vs_f32": 0.0049
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 1,
+   "kernel": "q4_0 avx2",
+   "median_ms": 0.026,
+   "gflops": 8.98,
+   "speedup_vs_reference": 6.3,
+   "rel_error_vs_f32": 0.066
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 9.223,
+   "gflops": 1.59,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 0.32,
+   "gflops": 45.86,
+   "speedup_vs_reference": 28.8
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "q8_0 avx2",
+   "median_ms": 0.543,
+   "gflops": 27.04,
+   "speedup_vs_reference": 17.0,
+   "rel_error_vs_f32": 0.0053
+  },
+  {
+   "shape": "attn k/v 896x128",
+   "n": 64,
+   "kernel": "q4_0 avx2",
+   "median_ms": 0.582,
+   "gflops": 25.22,
+   "speedup_vs_reference": 15.8,
+   "rel_error_vs_f32": 0.066
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 6.394,
+   "gflops": 1.36,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 1.88,
+   "gflops": 4.64,
+   "speedup_vs_reference": 3.4
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "q8_0 avx2",
+   "median_ms": 0.501,
+   "gflops": 17.41,
+   "speedup_vs_reference": 12.8,
+   "rel_error_vs_f32": 0.0054
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 1,
+   "kernel": "q4_0 avx2",
+   "median_ms": 0.412,
+   "gflops": 21.16,
+   "speedup_vs_reference": 15.5,
+   "rel_error_vs_f32": 0.065
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 381.875,
+   "gflops": 1.46,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 15.104,
+   "gflops": 36.93,
+   "speedup_vs_reference": 25.3
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "q8_0 avx2",
+   "median_ms": 12.626,
+   "gflops": 44.18,
+   "speedup_vs_reference": 30.2,
+   "rel_error_vs_f32": 0.0053
+  },
+  {
+   "shape": "ffn gate/up 896x4864",
+   "n": 64,
+   "kernel": "q4_0 avx2",
+   "median_ms": 13.382,
+   "gflops": 41.69,
+   "speedup_vs_reference": 28.5,
+   "rel_error_vs_f32": 0.065
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 6.109,
+   "gflops": 1.43,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 1.72,
+   "gflops": 5.07,
+   "speedup_vs_reference": 3.6
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "q8_0 avx2",
+   "median_ms": 0.388,
+   "gflops": 22.49,
+   "speedup_vs_reference": 15.8,
+   "rel_error_vs_f32": 0.0054
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 1,
+   "kernel": "q4_0 avx2",
+   "median_ms": 0.392,
+   "gflops": 22.26,
+   "speedup_vs_reference": 15.6,
+   "rel_error_vs_f32": 0.069
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "reference",
+   "median_ms": 382.805,
+   "gflops": 1.46,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "avx2",
+   "median_ms": 23.661,
+   "gflops": 23.58,
+   "speedup_vs_reference": 16.2
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "q8_0 avx2",
+   "median_ms": 13.527,
+   "gflops": 41.24,
+   "speedup_vs_reference": 28.3,
+   "rel_error_vs_f32": 0.0053
+  },
+  {
+   "shape": "ffn down 4864x896",
+   "n": 64,
+   "kernel": "q4_0 avx2",
+   "median_ms": 15.098,
+   "gflops": 36.95,
+   "speedup_vs_reference": 25.4,
+   "rel_error_vs_f32": 0.065
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "reference",
+   "median_ms": 184.978,
+   "gflops": 1.47,
+   "speedup_vs_reference": 1.0
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "avx2",
+   "median_ms": 55.698,
+   "gflops": 4.89,
+   "speedup_vs_reference": 3.3
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "q8_0 avx2",
+   "median_ms": 23.223,
+   "gflops": 11.72,
+   "speedup_vs_reference": 8.0,
+   "rel_error_vs_f32": 0.0053
+  },
+  {
+   "shape": "logits 896x151936",
+   "n": 1,
+   "kernel": "q4_0 avx2",
+   "median_ms": 14.908,
+   "gflops": 18.26,
+   "speedup_vs_reference": 12.4,
+   "rel_error_vs_f32": 0.065
+  }
+ ]
+}

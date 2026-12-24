@@ -12,8 +12,9 @@ greedy token identical, and the tokenizer identical to Hugging Face's on 2,671 t
 ([results](results/qwen2.5-0.5b-reference-check.json)). Speed work has started: an AVX2 matmul chosen at run
 time makes decoding 3.4x faster (1.4 → 4.8 tok/s, single thread, float32 weights) and a 75-token prefill 16x faster
 ([benchmark](results/matmul-avx2.json)). On ARM a NEON kernel does the same, 6-10x faster than the plain
-loop on GitHub's ARM runner ([benchmark](results/matmul-neon.json)); CI tests both architectures. Quantization and
-threads come next. See [ROADMAP.md](ROADMAP.md)
+loop on GitHub's ARM runner ([benchmark](results/matmul-neon.json)); CI tests both architectures. Q8_0 and Q4_0 weights
+(ggml's formats, bit-exact with llama.cpp's quantizer) cut weights from 1,885 to 501 / 265 MiB and make decoding
+2.5x / 2.9x faster; Q8_0 costs +0.3% perplexity, Q4_0 +19% ([results](results/quantization.json)). Threads come next. See [ROADMAP.md](ROADMAP.md)
 for what's done and what's next, and [docs/ENGINEERING_LOG.md](docs/ENGINEERING_LOG.md)
 for decisions, bugs and measurements along the way.
 
@@ -30,6 +31,7 @@ ctest --test-dir build --output-on-failure
 ./build/llm tokenize path/to/model.gguf "Hello world"   # token ids and pieces
 ./build/llm generate path/to/model.gguf "Once upon a time" 32   # greedy decoding
 ./build/llm dump path/to/model.gguf "prompt" out.bin 16   # activations after every layer
+./build/llm generate path/to/model.gguf "Once upon a time" 32 --quant q8_0   # 8-bit weights (or q4_0)
 ./build/llm_bench 5   # matmul kernels on Qwen2.5-0.5B's shapes (LLM_MATMUL=reference forces the plain loop)
 ```
 

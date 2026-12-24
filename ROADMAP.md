@@ -24,9 +24,10 @@ measured in this repo with the command to reproduce it.
 ## Phase 3: make it fast
 - [x] SIMD (AVX2 + FMA, chosen at run time) and cache-blocked matmul, benchmarked against the reference version
 - [x] NEON version of the matmul kernel (tested natively on GitHub's ARM runner, plus qemu locally)
-- [ ] Q8_0 and Q4_0 quantization with dequantization inside the matmul; accuracy and speed numbers
+- [x] Q8_0 and Q4_0 quantization with dequantization inside the matmul; accuracy and speed numbers
 - [ ] Multithreading across rows/heads; scaling numbers
 - [ ] Benchmarks vs llama.cpp on the same machine: tokens/s, time to first token, memory
+- [ ] Q4_K (per-sub-block scales and minimums): close most of Q4_0's +19% perplexity gap at the same size
 
 ## Phase 4: serve it
 - [ ] Paged KV cache (fixed-size blocks, block table)
