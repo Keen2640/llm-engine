@@ -52,6 +52,8 @@ jobs:
       # version is pinned because its Unicode tables decide what counts as a letter)
       - run: python tests/ref/gen_tokenizer.py --check
       - run: python tests/ref/gen_qwen2.py --check
+      # Q8_0 / Q4_0 blocks must stay byte-identical to llama.cpp's own quantizer
+      - run: python tests/ref/gen_quant.py --check
       # The real-model checker (tests/ref/check_qwen2.py) on the tiny model: engine activations
       # after every layer vs the float64 reference, which reads the weights with llama.cpp's gguf package
       - run: cmake -S . -B build -DLLM_BUILD_TESTS=OFF && cmake --build build -j
