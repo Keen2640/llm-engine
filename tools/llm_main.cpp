@@ -4,16 +4,19 @@
 //   llm tokenize model.gguf "text"  token ids and pieces
 //   llm generate model.gguf "prompt" [n]   greedy decoding, with prefill/decode timing
 //   llm dump model.gguf "prompt" out.bin   activations after every layer + logits + a greedy
-//                                           continuation, for tests/ref/compare_hf.py
+//                                           continuation, for tests/ref/check_qwen2.py
+//   generate / dump --quant q8_0|q4_0       quantize float weights while loading
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <exception>
 #include <map>
 #include <string>
+#include <vector>
 
 #include <chrono>
 
+#include "llm/common.h"
 #include "llm/gguf.h"
 #include "llm/model.h"
 #include "llm/tokenizer.h"
@@ -21,9 +24,12 @@
 
 namespace {
 
+llm::LoadOptions g_load;  // set by --quant
+
 int usage() {
   std::printf("llm-engine %s: a from-scratch LLM inference engine\n\n", llm::kVersion);
-  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n  llm tokenize <model.gguf> <text>\n  llm generate <model.gguf> <prompt> [n_tokens=32]\n  llm dump <model.gguf> <prompt> <out.bin> [n_greedy=16]\n");
+  std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n  llm tokenize <model.gguf> <text>\n  llm generate <model.gguf> <prompt> [n_tokens=32]\n  llm dump <model.gguf> <prompt> <out.bin> [n_greedy=16]\n\n"
+              "generate and dump take --quant q8_0|q4_0 to quantize float weights while loading\n");
   return 2;
 }
 
@@ -75,10 +81,11 @@ int generate(const char* path, const std::string& prompt, std::size_t n) {
   using clock = std::chrono::steady_clock;
   const llm::GGUFFile f = llm::GGUFFile::open(path);
   const llm::Tokenizer tok = llm::Tokenizer::from_gguf(f);
-  const llm::Qwen2Model model = llm::Qwen2Model::load(f);
+  const llm::Qwen2Model model = llm::Qwen2Model::load(f, g_load);
   const auto& c = model.config();
-  std::fprintf(stderr, "qwen2: %zu layers, d=%zu, %zu heads (%zu kv), vocab %zu, %.1fM params\n", c.n_layer, c.d_model,
-               c.n_head, c.n_kv_head, c.vocab, double(model.n_params()) / 1e6);
+  std::fprintf(stderr, "qwen2: %zu layers, d=%zu, %zu heads (%zu kv), vocab %zu, %.1fM params, %.0f MiB of weights (%s)\n",
+               c.n_layer, c.d_model, c.n_head, c.n_kv_head, c.vocab, double(model.n_params()) / 1e6,
+               double(model.weight_bytes()) / 1048576.0, g_load.quantize ? llm::quant_name(g_load.quant) : "as stored");
   const auto ids = tok.encode(prompt);
   llm::KVCache cache(c, ids.size() + n);
   const auto t0 = clock::now();
@@ -134,7 +141,7 @@ class LtfWriter {
 int dump(const char* path, const std::string& prompt, const char* out_path, std::size_t n_greedy) {
   const llm::GGUFFile f = llm::GGUFFile::open(path);
   const llm::Tokenizer tok = llm::Tokenizer::from_gguf(f);
-  const llm::Qwen2Model model = llm::Qwen2Model::load(f);
+  const llm::Qwen2Model model = llm::Qwen2Model::load(f, g_load);
   const auto& c = model.config();
   const auto ids = tok.encode(prompt);
   LtfWriter w;
@@ -156,8 +163,22 @@ int dump(const char* path, const std::string& prompt, const char* out_path, std:
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc_in, char** argv_in) {
   try {
+    // pull out "--quant TYPE" wherever it is, then dispatch on the positional arguments
+    std::vector<char*> args;
+    for (int i = 0; i < argc_in; ++i) {
+      if (std::strcmp(argv_in[i], "--quant") == 0 && i + 1 < argc_in) {
+        const std::string q = argv_in[++i];
+        LLM_CHECK(q == "q8_0" || q == "q4_0", "--quant must be q8_0 or q4_0, got '" + q + "'");
+        g_load.quantize = true;
+        g_load.quant = q == "q8_0" ? llm::QuantType::Q8_0 : llm::QuantType::Q4_0;
+      } else {
+        args.push_back(argv_in[i]);
+      }
+    }
+    const int argc = static_cast<int>(args.size());
+    char** argv = args.data();
     if (argc == 2 && (std::strcmp(argv[1], "--version") == 0 || std::strcmp(argv[1], "-v") == 0)) {
       std::printf("llm-engine %s\n", llm::kVersion);
       return 0;

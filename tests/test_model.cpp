@@ -2,6 +2,7 @@
 // with the real architecture: GQA, Q/K/V biases, RoPE, SwiGLU, tied embeddings, F16 weights.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -140,4 +141,62 @@ TEST(model_and_tokenizer_from_one_file) {
   const auto out = model().generate_greedy(tok.encode("Hello world"), 5, cache);
   EXPECT_EQ(out.size(), std::size_t{5});
   EXPECT_TRUE(!tok.decode(out).empty());
+}
+
+// ---- quantized weights ---------------------------------------------------------------------------
+
+namespace {
+llm::Tensor logits_of(const llm::Qwen2Model& m, const std::vector<int32_t>& prompt) {
+  llm::KVCache cache(m.config(), 64);
+  return m.forward(prompt, cache);
+}
+double rel_error(const llm::Tensor& a, const std::vector<float>& want) {
+  double num = 0, den = 0;
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    const double d = double(a.values()[i]) - want[i];
+    num += d * d;
+    den += double(want[i]) * want[i];
+  }
+  return std::sqrt(num / den);
+}
+}  // namespace
+
+TEST(model_q8_0_file_matches_quantizing_at_load_time_exactly) {
+  // tiny_qwen2_q8_0.gguf holds blocks quantized by llama.cpp's Python code; quantizing the float
+  // file while loading must give the same blocks, so the logits must be bit-identical.
+  const llm::GGUFFile qf = llm::GGUFFile::open(std::string(LLM_FIXTURES_DIR) + "/tiny_qwen2_q8_0.gguf");
+  EXPECT_TRUE(qf.tensor("blk.0.attn_q.weight").type == llm::TensorType::Q8_0);
+  const llm::Qwen2Model from_file = llm::Qwen2Model::load(qf);
+  llm::LoadOptions opt;
+  opt.quantize = true;
+  opt.quant = llm::QuantType::Q8_0;
+  const llm::Qwen2Model at_load = llm::Qwen2Model::load(file(), opt);
+  const auto prompt = ids("prompt");
+  EXPECT_TRUE(logits_of(from_file, prompt).values() == logits_of(at_load, prompt).values());
+  EXPECT_EQ(from_file.n_params(), model().n_params());
+}
+
+TEST(model_quantized_logits_stay_close_and_weights_shrink) {
+  const auto prompt = ids("prompt");
+  const auto& want = ref().at("logits").data;
+  double err[2];
+  std::size_t bytes[2];
+  for (int k = 0; k < 2; ++k) {
+    llm::LoadOptions opt;
+    opt.quantize = true;
+    opt.quant = k == 0 ? llm::QuantType::Q8_0 : llm::QuantType::Q4_0;
+    const llm::Qwen2Model m = llm::Qwen2Model::load(file(), opt);
+    err[k] = rel_error(logits_of(m, prompt), want);
+    bytes[k] = m.weight_bytes();
+  }
+  // The tiny model was scaled up on purpose so small changes show (see gen_qwen2.py), so these
+  // errors are large. Quantizing only its weights in float64 NumPy (gguf's quantizer) gives 3.1%
+  // (Q8_0) and 43% (Q4_0); the engine measures 3.8% and 42.7%, the difference being that it also
+  // quantizes activations to Q8_0, as llama.cpp does. The real model's numbers are in results/.
+  EXPECT_TRUE(err[0] < 0.06);
+  EXPECT_TRUE(err[1] < 0.6);
+  EXPECT_TRUE(err[1] > 5 * err[0]);
+  const std::size_t f32 = model().weight_bytes();
+  EXPECT_TRUE(bytes[0] * 3 < f32);  // matrices at 8.5 bits instead of 32 (norms and biases stay float)
+  EXPECT_TRUE(bytes[1] < bytes[0]);
 }

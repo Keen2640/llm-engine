@@ -456,3 +456,103 @@ which is faster):
 
 **Next:** Q8_0 / Q4_0 quantization, which cuts the bytes per token, the actual
 limit on decoding on both machines.
+
+## 2026-12-24: Q8_0 and Q4_0 quantization, 2.5-2.9x faster decoding
+
+**Goal:** decoding is memory-bound on float32 weights (about 2 GB read per
+token), so store fewer bytes per weight. Measure what that costs in accuracy
+as carefully as what it gains in speed.
+
+**What I built** (`src/llm/quant.{h,cpp}`):
+- **Formats:** ggml's Q8_0 and Q4_0, byte for byte. Both use blocks of 32
+  values with one FP16 scale. Q8_0 is 34 bytes per block (8.5 bits per
+  weight); Q4_0 is 18 bytes (4.5 bits), with values 0-15 in the low nibbles
+  and 16-31 in the high nibbles.
+- **Exactness:** `quantize_row_*` reproduces ggml's reference rounding,
+  checked bit for bit against llama.cpp's own Python implementation (the
+  `gguf` package, `tests/ref/gen_quant.py`). The fixture covers an all-zero
+  block, a block with tied ± maxima, subnormal FP16 scales, large values and
+  exact halves. It matched on the first build.
+- **Kernels:** `matmul_q` quantizes each token vector to Q8_0 once, then does
+  every block's dot product in integers and scales it by `d_w * d_x`, like
+  llama.cpp.
+  - *AVX2:* `maddubs` after moving x's sign onto y, so the int16 pair sums can't
+    saturate. Q4_0 is unpacked with one shift and mask into 32 int8 values.
+  - *NEON:* base NEON only, using `vmull_s8` / `vmlal_s8` to int16, then
+    `vpadalq_s16`. It doesn't need the dot-product extension.
+  - *Scalar:* a reference loop.
+  - All three are tested against the block formula evaluated in float64.
+- **Loading:** a weight matrix is either float32 or quantized, either from the
+  file (Q8_0 / Q4_0 tensors are used as they are) or quantized while loading
+  with `--quant q8_0|q4_0`. The embedding is quantized too: with tied
+  embeddings it's also the output matrix, the single largest one at 136M
+  values, and token lookup just dequantizes one row. Norms and biases stay
+  float32.
+
+**A slow first version:** the first quantized kernel was *slower* than float32
+AVX2 for prompts (14 vs 40 GFLOP/s on 896×896). Every block's two FP16 scales
+went through my portable, branchy `fp16_to_fp32`, once per block per token
+per row. Two changes fixed it:
+- Convert the activation scales to float once per token, not once per row.
+- Convert the weight scales in hardware: `_cvtsh_ss` (F16C, present on every
+  AVX2 CPU and now required for the AVX2 kernel) and `__fp16` on AArch64.
+
+Single-token matmuls on the big shapes became 2.5-4.5x faster, and the
+64-token kernel now beats float32 too.
+
+**Kernel speed** (`build/llm_bench 5`, one thread, `results/quantization.json`):
+
+| shape, 1 token | float32 AVX2 | Q8_0 | Q4_0 |
+|---|---|---|---|
+| 896 × 4864 (ffn gate/up) | 1.88 ms | 0.50 ms | 0.41 ms |
+| 4864 × 896 (ffn down) | 1.72 ms | 0.39 ms | 0.39 ms |
+| 896 × 151936 (logits) | 55.7 ms | 23.2 ms | 14.9 ms |
+
+The small attention matmuls (896 × 128) are faster in float32: they fit in
+cache, so they're compute-bound and the integer path's extra work shows. For
+64 tokens on ffn gate/up: float32 37 GFLOP/s, Q8_0 44, Q4_0 42.
+
+**End to end, Qwen2.5-0.5B** (`llm generate … 32 [--quant]`, median of 3 runs):
+
+| weights | in memory | decode | 75-token prefill |
+|---|---|---|---|
+| float32 | 1,885 MiB | 5.0 tok/s | 31.8 tok/s |
+| Q8_0 | 501 MiB | 12.3 tok/s | 42.2 tok/s |
+| Q4_0 | 265 MiB | 14.7 tok/s | 40.7 tok/s |
+
+This VM is shared and noisy: the three Q4_0 decode runs were 16.9, 14.7 and
+11.0 tok/s. Q4_0 reads half the bytes of Q8_0 but isn't twice as fast, because
+the nibble unpacking costs compute and the attention, norms and the KV cache
+don't shrink.
+
+**Accuracy**, on 566 tokens of real text (`results/quality_text.txt`, the
+start of ember-gs's FLEET.md; `tests/ref/quant_quality.py`):
+
+| weights | perplexity | KL vs float32 | same top-1 as float32 |
+|---|---|---|---|
+| float32 | 37.20 | — | — |
+| Q8_0 | 37.30 (+0.3%) | 0.0027 | 96.5% |
+| Q4_0 | 44.40 (+19%) | 0.207 | 75.4% |
+
+- **Q8_0** is nearly free.
+- **Q4_0** isn't. Its single scale per 32 values, with no offset, is the
+  crudest 4-bit format. That's why llama.cpp moved to K-quants (Q4_K) with
+  per-sub-block scales and offsets, and it's a natural next step here.
+- **Against the float64 reference:** Q8_0 is off by 1.2% after layer 0 and
+  5.5% at the logits; Q4_0 by 11% and 48%. These are no longer floating-point
+  rounding errors; they're the model changing. That's why the right metric for
+  quantization is perplexity and KL on real text, not per-layer error.
+
+**Testing on the tiny model:**
+- `tiny_qwen2_q8_0.gguf` is generated with llama.cpp's quantizer. Loading it
+  must give *bit-identical* logits to quantizing the float file while loading,
+  and it does.
+- My first error bounds for that model failed: Q8_0 was 3.8% and Q4_0 43% off.
+  Rather than loosen them blindly, I quantized only the weights in float64
+  NumPy: 3.1% and 43%. The extra 0.7 points for Q8_0 come from also
+  quantizing activations. The tiny model was scaled up on purpose so that
+  small changes show, so the bounds now come from that measurement.
+
+**Verified:** 57 unit tests plus 7 CLI/bench tests (GCC Release), and 57 plus
+6 under GCC and Clang with ASan/UBSan. The ARM runner in CI tests the NEON
+quantized kernel natively.

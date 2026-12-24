@@ -33,6 +33,7 @@ add_library(llm
   src/llm/tensor.cpp
   src/llm/ops.cpp
   src/llm/matmul.cpp
+  src/llm/quant.cpp
   src/llm/tokenizer.cpp
   src/llm/model.cpp
 )
@@ -54,6 +55,7 @@ if(LLM_BUILD_TESTS)
     tests/test_gguf.cpp
     tests/test_tensor.cpp
     tests/test_ops.cpp
+    tests/test_quant.cpp
     tests/test_tokenizer.cpp
     tests/test_model.cpp
   )

@@ -1,0 +1,41 @@
+# Fleet simulator: the herding problem
+
+## Question
+
+One EV following cheap hours saves its owner money and harms nobody. What
+happens when **a million** EVs follow the same signal on the Texas grid?
+
+## Data (all real, all public)
+
+| Input | Source | Resolution |
+|---|---|---|
+| System demand | EIA-930 hourly demand for ERCOT (`ember.grid.eia.fetch_demand`) | hourly → 15 min |
+| Day-ahead prices (what cars plan against) | ERCOT MIS report 13060, load zone `LZ_NORTH` | hourly → 15 min |
+| Real-time prices (what energy actually costs) | ERCOT MIS report 13061 | 15 min |
+
+## Fleet model
+
+Each simulated car gets a plug-in time (≈18:30 ± 1.25 h), a departure time
+(≈07:15 ± 0.75 h next day), an energy need (lognormal, median 18 kWh at the
+battery) and a charger (55% 11.5 kW wall connector, 35% 7.7 kW, 10% 1.4 kW
+outlet). Each simulated car represents `real_cars / sim_cars` real ones.
+Every strategy must deliver **100%** of each car's energy inside its window,
+and the tests check this for every strategy.
+
+## Strategies
+
+| Strategy | What each car does |
+|---|---|
+| `immediate` | full power from plug-in (today's default) |
+| `timer` | waits for the same clock time, 23:00 (time-of-use plans, scheduled charging) |
+| `greedy` | independently picks its cheapest day-ahead slots (individually optimal, collectively herding) |
+| `coordinated` | decentralized coordination: an aggregator broadcasts a signal = day-ahead price + **k · fleet load**; each car privately re-optimizes with a proximal term; repeat to convergence (Gan, Topcu & Low, *IEEE Trans. Power Systems*, 2013) |
+
+Each car's sub-problem (`sim._project`) is a box-and-sum constrained
+quadratic program, solved exactly with KKT conditions plus bisection on one
+multiplier and vectorized over all cars. The proximal weight is set above
+N times the coupling's Lipschitz constant, so the simultaneous update
+converges; a test checks the social objective falls monotonically. Cars only
+share their planned load profile, never their constraints or location.
+
+## Price impact `k`

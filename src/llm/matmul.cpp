@@ -205,7 +205,8 @@ bool matmul_supported(MatmulImpl impl) {
       return true;
     case MatmulImpl::Avx2:
 #ifdef LLM_HAVE_AVX2_KERNEL
-      return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+      // F16C (half-precision conversion, used by the quantized kernel) ships with every AVX2 CPU
+      return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
 #else
       return false;
 #endif
