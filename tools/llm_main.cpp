@@ -6,7 +6,9 @@
 //   llm dump model.gguf "prompt" out.bin   activations after every layer + logits + a greedy
 //                                           continuation, for tests/ref/check_qwen2.py
 //   generate / dump --quant q8_0|q4_0       quantize float weights while loading
+//   any command --threads N                  thread count (default LLM_THREADS, else all hardware threads)
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <exception>
@@ -19,6 +21,7 @@
 #include "llm/common.h"
 #include "llm/gguf.h"
 #include "llm/model.h"
+#include "llm/threads.h"
 #include "llm/tokenizer.h"
 #include "llm/version.h"
 
@@ -29,7 +32,8 @@ llm::LoadOptions g_load;  // set by --quant
 int usage() {
   std::printf("llm-engine %s: a from-scratch LLM inference engine\n\n", llm::kVersion);
   std::printf("usage:\n  llm --version\n  llm inspect <model.gguf>\n  llm tokenize <model.gguf> <text>\n  llm generate <model.gguf> <prompt> [n_tokens=32]\n  llm dump <model.gguf> <prompt> <out.bin> [n_greedy=16]\n\n"
-              "generate and dump take --quant q8_0|q4_0 to quantize float weights while loading\n");
+              "generate and dump take --quant q8_0|q4_0 to quantize float weights while loading;\n"
+              "--threads N sets the number of threads (default: LLM_THREADS, else every hardware thread)\n");
   return 2;
 }
 
@@ -86,6 +90,7 @@ int generate(const char* path, const std::string& prompt, std::size_t n) {
   std::fprintf(stderr, "qwen2: %zu layers, d=%zu, %zu heads (%zu kv), vocab %zu, %.1fM params, %.0f MiB of weights (%s)\n",
                c.n_layer, c.d_model, c.n_head, c.n_kv_head, c.vocab, double(model.n_params()) / 1e6,
                double(model.weight_bytes()) / 1048576.0, g_load.quantize ? llm::quant_name(g_load.quant) : "as stored");
+  std::fprintf(stderr, "threads: %zu\n", llm::num_threads());
   const auto ids = tok.encode(prompt);
   llm::KVCache cache(c, ids.size() + n);
   const auto t0 = clock::now();
@@ -168,7 +173,11 @@ int main(int argc_in, char** argv_in) {
     // pull out "--quant TYPE" wherever it is, then dispatch on the positional arguments
     std::vector<char*> args;
     for (int i = 0; i < argc_in; ++i) {
-      if (std::strcmp(argv_in[i], "--quant") == 0 && i + 1 < argc_in) {
+      if (std::strcmp(argv_in[i], "--threads") == 0 && i + 1 < argc_in) {
+        const long n = std::strtol(argv_in[++i], nullptr, 10);
+        LLM_CHECK(n > 0 && n <= 256, "--threads must be between 1 and 256");
+        llm::set_num_threads(static_cast<std::size_t>(n));
+      } else if (std::strcmp(argv_in[i], "--quant") == 0 && i + 1 < argc_in) {
         const std::string q = argv_in[++i];
         LLM_CHECK(q == "q8_0" || q == "q4_0", "--quant must be q8_0 or q4_0, got '" + q + "'");
         g_load.quantize = true;

@@ -18,6 +18,7 @@ jobs:
           - { name: gcc-asan-ubsan, cxx: g++, build_type: Debug, sanitize: "ON" }
           - { name: clang-asan-ubsan, cxx: clang++, build_type: Debug, sanitize: "ON" }
           # AArch64: the NEON matmul kernel runs natively here
+          - { name: gcc-tsan, cxx: g++, build_type: RelWithDebInfo, sanitize: "OFF", tsan: "ON" }
           - { name: arm64-gcc-release, os: ubuntu-24.04-arm, cxx: g++, build_type: Release, sanitize: "OFF", bench: true }
           - { name: arm64-clang-asan-ubsan, os: ubuntu-24.04-arm, cxx: clang++, build_type: Debug, sanitize: "ON" }
     steps:
@@ -30,10 +31,14 @@ jobs:
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DLLM_SANITIZE=${{ matrix.sanitize }}
+          -DLLM_TSAN=${{ matrix.tsan || 'OFF' }}
       - name: Build (warnings are errors)
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+        env:
+          LLM_THREADS: 4  # more threads than the runner's cores, so races and splits get exercised
+          TSAN_OPTIONS: halt_on_error=1
       - name: Matmul benchmark (kernel speed on this runner)
         if: ${{ matrix.bench }}
         run: ./build/llm_bench 5 | tee bench.txt && echo '```' >> "$GITHUB_STEP_SUMMARY" && cat bench.txt >> "$GITHUB_STEP_SUMMARY" && echo '```' >> "$GITHUB_STEP_SUMMARY"

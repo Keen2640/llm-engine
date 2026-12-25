@@ -556,3 +556,78 @@ start of ember-gs's FLEET.md; `tests/ref/quant_quality.py`):
 **Verified:** 57 unit tests plus 7 CLI/bench tests (GCC Release), and 57 plus
 6 under GCC and Clang with ASan/UBSan. The ARM runner in CI tests the NEON
 quantized kernel natively.
+
+## 2026-12-25: multithreading, 34.8 tok/s with Q4_0 on 4 cores
+
+**Goal:** use every core, without making results depend on the thread count.
+
+**What I built** (`src/llm/threads.{h,cpp}`):
+- **Pool:** a small fixed thread pool behind one call, `parallel_for(n, fn, min_chunk)`. It splits `[0, n)` into one contiguous chunk per thread, and the calling thread runs the first chunk.
+- **No nesting:** a call from inside a chunk runs inline.
+- **Errors:** an exception in any chunk is rethrown in the caller after every chunk has finished.
+- **Size:** `--threads N`, else `LLM_THREADS`, else every hardware thread.
+
+What runs in parallel:
+- **Every matmul** (float and quantized), split by output rows with at least 16 rows per chunk. Each row is still computed by one thread, in the same order.
+- **Attention,** split over (token, query head) pairs, each chunk with its own scores buffer.
+- **Activation quantization** for quantized matmuls, split by token (see below).
+
+**Determinism is a test, not a hope.** Because work is split by index, never
+dynamically, every output is computed exactly as with one thread:
+- Matmuls (every kernel, float, Q8_0 and Q4_0, 1 and 9 tokens) and the tiny
+  model's logits (a prompt plus a cached decoding step) must be bit-identical
+  at 1, 2, 3 and 4 threads.
+- On the real model, `llm dump` at 1 and 4 threads gives byte-identical files,
+  for float32 and Q8_0.
+- `check_qwen2.py` passes at 4 threads with every top-1 and greedy token
+  identical.
+
+**What broke:**
+- **Chunk count:** my first version rounded the number of chunks *up*
+  (40 rows, at least 16 each, came out as 3 chunks of 13), breaking the
+  minimum-chunk promise in the header. The test for it failed on the first
+  run, and rounding down fixed it.
+- **Re-entering the pool:** the calling thread runs chunk 0 itself, so a
+  `parallel_for` inside chunk 0 would re-enter the pool. It now marks itself as
+  a worker while it runs its chunk, so nested calls run inline. A test checks
+  nesting.
+
+**ThreadSanitizer:**
+- A new `LLM_TSAN` build option, and a `gcc-tsan` CI job that runs the whole
+  suite with `LLM_THREADS=4`.
+- It's clean.
+- To show it would catch a race, I moved attention's scores buffer out of the
+  per-chunk lambda so threads shared it. TSan reported the data race on that
+  exact line (`model.cpp:215`).
+
+**Scaling** (Qwen2.5-0.5B, 4 physical cores, `llm generate … --threads N`,
+median of 3 runs, `results/threads.json`):
+
+| weights | decode 1 / 2 / 4 threads | 75-token prefill 1 / 2 / 4 threads |
+|---|---|---|
+| float32 | 6.0 / 11.0 / 18.2 tok/s (3.0x) | 44 / 78 / 159 tok/s (3.6x) |
+| Q8_0 | 12.6 / 21.6 / 31.0 (2.5x) | 56 / 106 / 177 (3.1x) |
+| Q4_0 | 11.9 / 23.0 / 34.8 (2.9x) | 53 / 100 / 182 (3.4x) |
+
+- **Prefill scales almost linearly.** It's compute-bound, and every matmul has
+  plenty of rows.
+- **Decoding scales less**, and Q8_0 least. It's bound by memory bandwidth,
+  which 4 cores share. Q8_0 reads twice the bytes of Q4_0 per token, so it
+  saturates the bus first.
+- **Amdahl, measured:** the first threaded Q8_0 prefill reached only 142 tok/s
+  at 4 threads, below float32. The activations were still quantized on one
+  thread before each matmul. Quantizing them in parallel by token took it to
+  177 tok/s (Q4_0: 142 → 182).
+
+**Where decoding speed stands** on this VM (the VM changes between days, so
+compare within a row of the log): one thread, float32, plain loops was about
+1.4 tok/s on Dec 22. Today with AVX2, Q4_0 and 4 threads it's 34.8 tok/s, with
+logits that still match the float32 reference at Q8_0 within the quantization
+error measured on Dec 24.
+
+**Verified:**
+- 63 unit tests plus 7 CLI/bench tests in GCC Release
+- 63 plus 6 under ASan/UBSan (GCC and Clang) with `LLM_THREADS=4`
+- the full suite under ThreadSanitizer with `LLM_THREADS=4`
+
+**Next:** the same-machine benchmark against llama.cpp.
