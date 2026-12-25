@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(LLM_WERROR "Treat warnings as errors" ON)
 option(LLM_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+option(LLM_TSAN "Build with ThreadSanitizer (data races in the thread pool and parallel kernels)" OFF)
 option(LLM_BUILD_TESTS "Build the unit tests" ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -19,6 +20,10 @@ add_library(llm_options INTERFACE)
 target_compile_options(llm_options INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion)
 if(LLM_WERROR)
   target_compile_options(llm_options INTERFACE -Werror)
+endif()
+if(LLM_TSAN)
+  target_compile_options(llm_options INTERFACE -fsanitize=thread -fno-omit-frame-pointer)
+  target_link_options(llm_options INTERFACE -fsanitize=thread)
 endif()
 if(LLM_SANITIZE)
   target_compile_options(llm_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
@@ -34,11 +39,13 @@ add_library(llm
   src/llm/ops.cpp
   src/llm/matmul.cpp
   src/llm/quant.cpp
+  src/llm/threads.cpp
   src/llm/tokenizer.cpp
   src/llm/model.cpp
 )
 target_include_directories(llm PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_link_libraries(llm PUBLIC llm_options)
+find_package(Threads REQUIRED)
+target_link_libraries(llm PUBLIC llm_options Threads::Threads)
 
 add_executable(llm_cli tools/llm_main.cpp)
 set_target_properties(llm_cli PROPERTIES OUTPUT_NAME llm)
@@ -56,6 +63,7 @@ if(LLM_BUILD_TESTS)
     tests/test_tensor.cpp
     tests/test_ops.cpp
     tests/test_quant.cpp
+    tests/test_threads.cpp
     tests/test_tokenizer.cpp
     tests/test_model.cpp
   )
