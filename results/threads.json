@@ -1,0 +1,158 @@
+{
+ "date": "2026-12-25",
+ "machine": "cloud VM, Intel Xeon @ 2.30 GHz, 4 physical cores (1 thread per core), GCC 13 Release",
+ "model": "Qwen2.5-0.5B-Instruct (HF checkpoint via tools/hf_to_gguf.py), weights as stored (f32 path) or --quant",
+ "reproduce": [
+  "build/llm generate model.gguf \"<75-token ERCOT paragraph, see docs/ENGINEERING_LOG.md>\" 33 [--quant q8_0|q4_0] --threads N"
+ ],
+ "runs_tok_s": {
+  "f32": {
+   "decode": {
+    "1": [
+     5.9,
+     6.1,
+     6.0
+    ],
+    "2": [
+     10.8,
+     11.0,
+     11.2
+    ],
+    "4": [
+     18.0,
+     18.4,
+     18.2
+    ]
+   },
+   "prefill_75": {
+    "1": [
+     42.0,
+     44.4,
+     44.8
+    ],
+    "2": [
+     76.1,
+     78.1,
+     77.7
+    ],
+    "4": [
+     156.7,
+     158.5,
+     159.8
+    ]
+   }
+  },
+  "q8_0": {
+   "decode": {
+    "1": [
+     10.8,
+     12.6,
+     12.8
+    ],
+    "2": [
+     21.7,
+     19.5,
+     21.6
+    ],
+    "4": [
+     32.4,
+     29.6,
+     31.0
+    ]
+   },
+   "prefill_75": {
+    "1": [
+     56.3,
+     56.2,
+     55.3
+    ],
+    "2": [
+     104.5,
+     105.8,
+     105.5
+    ],
+    "4": [
+     144.7,
+     181.4,
+     177.0
+    ]
+   }
+  },
+  "q4_0": {
+   "decode": {
+    "1": [
+     14.5,
+     10.9,
+     11.9
+    ],
+    "2": [
+     23.0,
+     20.6,
+     24.2
+    ],
+    "4": [
+     34.3,
+     35.4,
+     34.8
+    ]
+   },
+   "prefill_75": {
+    "1": [
+     53.4,
+     53.0,
+     53.5
+    ],
+    "2": [
+     100.5,
+     100.1,
+     100.2
+    ],
+    "4": [
+     176.8,
+     182.5,
+     182.1
+    ]
+   }
+  }
+ },
+ "median_tok_s": {
+  "f32": {
+   "decode": {
+    "1": 6.0,
+    "2": 11.0,
+    "4": 18.2
+   },
+   "prefill_75": {
+    "1": 44.4,
+    "2": 77.7,
+    "4": 158.5
+   }
+  },
+  "q8_0": {
+   "decode": {
+    "1": 12.6,
+    "2": 21.6,
+    "4": 31.0
+   },
+   "prefill_75": {
+    "1": 56.2,
+    "2": 105.5,
+    "4": 177.0
+   }
+  },
+  "q4_0": {
+   "decode": {
+    "1": 11.9,
+    "2": 23.0,
+    "4": 34.8
+   },
+   "prefill_75": {
+    "1": 53.4,
+    "2": 100.2,
+    "4": 182.1
+   }
+  }
+ },
+ "determinism": "logits bit-identical at 1 and 4 threads on the real model (f32 and q8_0, llm dump + cmp) and at 1-4 threads on the tiny model (unit tests)",
+ "reference_check_4_threads": "tests/ref/check_qwen2.py --hf: OK, 5/5 top-1, 16/16 greedy identical"
+}
