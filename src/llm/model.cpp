@@ -6,6 +6,7 @@
 #include "llm/common.h"
 #include "llm/gguf.h"
 #include "llm/ops.h"
+#include "llm/threads.h"
 
 namespace llm {
 
@@ -180,7 +181,6 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, c
   Tensor h(Shape{c.d_model, T}), q(Shape{q_dim, T}), k(Shape{kv_dim, T}), v(Shape{kv_dim, T});
   Tensor attn(Shape{q_dim, T}), proj(Shape{c.d_model, T});
   Tensor gate(Shape{c.ffn, T}), up(Shape{c.ffn, T});
-  std::vector<float> scores(start + T);
 
   for (std::size_t l = 0; l < c.n_layer; ++l) {
     const Layer& L = layers_[l];
@@ -198,9 +198,13 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, c
       std::copy(k.view().row(t), k.view().row(t) + kv_dim, cache.k(l, start + t));
       std::copy(v.view().row(t), v.view().row(t) + kv_dim, cache.v(l, start + t));
     }
-    for (std::size_t t = 0; t < T; ++t) {
-      const std::size_t n_ctx = start + t + 1;  // causal: token t sees positions 0..start+t
-      for (std::size_t hq = 0; hq < c.n_head; ++hq) {
+    // every (token, query head) pair is independent: split them across threads, each chunk with
+    // its own scores buffer (the per-pair arithmetic is unchanged, so results don't depend on threads)
+    parallel_for(T * c.n_head, [&](std::size_t p0, std::size_t p1) {
+      std::vector<float> scores(start + T);
+      for (std::size_t p = p0; p < p1; ++p) {
+        const std::size_t t = p / c.n_head, hq = p % c.n_head;
+        const std::size_t n_ctx = start + t + 1;  // causal: token t sees positions 0..start+t
         const float* qh = q.view().row(t) + hq * c.head_dim;
         const std::size_t kvh = hq / group;  // grouped-query attention
         float mx = -INFINITY;
@@ -224,7 +228,7 @@ Tensor Qwen2Model::forward(const std::vector<int32_t>& tokens, KVCache& cache, c
           for (std::size_t i = 0; i < c.head_dim; ++i) out[i] += w * vs[i];
         }
       }
-    }
+    });
     mm(L.wo, attn.view(), proj.view());
     add_into(x, proj);
     // --- feed-forward (SwiGLU) ---

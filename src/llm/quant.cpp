@@ -6,6 +6,7 @@
 #include <string>
 
 #include "llm/common.h"
+#include "llm/threads.h"
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #define LLM_HAVE_AVX2_KERNEL 1
@@ -87,13 +88,16 @@ QMatrix QMatrix::quantize(TensorView<const float> W, QuantType type) {
   m.data_.resize(checked_mul(m.out_, m.row_bytes()));
   for (std::size_t o = 0; o < m.out_; ++o) {
     uint8_t* dst = m.data_.data() + o * m.row_bytes();
-    if (type == QuantType::Q8_0) quantize_row_q8_0(W.row(o), reinterpret_cast<BlockQ8_0*>(dst), m.in_);
-    else quantize_row_q4_0(W.row(o), reinterpret_cast<BlockQ4_0*>(dst), m.in_);
+    if (type == QuantType::Q8_0)
+      quantize_row_q8_0(W.row(o), reinterpret_cast<BlockQ8_0*>(dst), m.in_);
+    else
+      quantize_row_q4_0(W.row(o), reinterpret_cast<BlockQ4_0*>(dst), m.in_);
   }
   return m;
 }
 
-QMatrix QMatrix::from_blocks(QuantType type, std::size_t in, std::size_t out, const void* bytes, std::size_t n_bytes) {
+QMatrix QMatrix::from_blocks(QuantType type, std::size_t in, std::size_t out, const void* bytes,
+                             std::size_t n_bytes) {
   QMatrix m;
   m.type_ = type;
   m.in_ = in;
@@ -106,8 +110,10 @@ QMatrix QMatrix::from_blocks(QuantType type, std::size_t in, std::size_t out, co
 
 void QMatrix::dequantize_row(std::size_t o, float* dst) const {
   LLM_CHECK(o < out_, "row out of range");
-  if (type_ == QuantType::Q8_0) dequantize_row_q8_0(reinterpret_cast<const BlockQ8_0*>(row(o)), dst, in_);
-  else dequantize_row_q4_0(reinterpret_cast<const BlockQ4_0*>(row(o)), dst, in_);
+  if (type_ == QuantType::Q8_0)
+    dequantize_row_q8_0(reinterpret_cast<const BlockQ8_0*>(row(o)), dst, in_);
+  else
+    dequantize_row_q4_0(reinterpret_cast<const BlockQ4_0*>(row(o)), dst, in_);
 }
 
 // ---- integer dot products ------------------------------------------------------------------------
@@ -121,8 +127,8 @@ namespace {
 using DotFn = void (*)(const uint8_t* w, const BlockQ8_0* const* xs, const float* const* xd, std::size_t kn,
                        std::size_t nb, float* r);
 
-void dot_ref_q8(const uint8_t* wr, const BlockQ8_0* const* xs, const float* const* xd, std::size_t kn, std::size_t nb,
-                float* r) {
+void dot_ref_q8(const uint8_t* wr, const BlockQ8_0* const* xs, const float* const* xd, std::size_t kn,
+                std::size_t nb, float* r) {
   const auto* w = reinterpret_cast<const BlockQ8_0*>(wr);
   for (std::size_t k = 0; k < kn; ++k) {
     float acc = 0.0f;
@@ -135,8 +141,8 @@ void dot_ref_q8(const uint8_t* wr, const BlockQ8_0* const* xs, const float* cons
   }
 }
 
-void dot_ref_q4(const uint8_t* wr, const BlockQ8_0* const* xs, const float* const* xd, std::size_t kn, std::size_t nb,
-                float* r) {
+void dot_ref_q4(const uint8_t* wr, const BlockQ8_0* const* xs, const float* const* xd, std::size_t kn,
+                std::size_t nb, float* r) {
   const auto* w = reinterpret_cast<const BlockQ4_0*>(wr);
   for (std::size_t k = 0; k < kn; ++k) {
     float acc = 0.0f;
@@ -172,8 +178,8 @@ __attribute__((target("avx2,fma,f16c"))) inline float hsum8(__m256 v) {
 
 template <bool Q4>
 __attribute__((target("avx2,fma,f16c"))) void dot_avx2(const uint8_t* wr, const BlockQ8_0* const* xs,
-                                                        const float* const* xd, std::size_t kn, std::size_t nb,
-                                                        float* r) {
+                                                       const float* const* xd, std::size_t kn, std::size_t nb,
+                                                       float* r) {
   __m256 acc[4] = {_mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps()};
   for (std::size_t b = 0; b < nb; ++b) {
     __m256i wv;
@@ -220,8 +226,8 @@ inline float h2f(const uint16_t& h) {
 }
 
 template <bool Q4>
-void dot_neon(const uint8_t* wr, const BlockQ8_0* const* xs, const float* const* xd, std::size_t kn, std::size_t nb,
-              float* r) {
+void dot_neon(const uint8_t* wr, const BlockQ8_0* const* xs, const float* const* xd, std::size_t kn,
+              std::size_t nb, float* r) {
   float32x4_t acc[4] = {vdupq_n_f32(0.0f), vdupq_n_f32(0.0f), vdupq_n_f32(0.0f), vdupq_n_f32(0.0f)};
   for (std::size_t b = 0; b < nb; ++b) {
     int8x16_t w0, w1;
@@ -268,40 +274,52 @@ void matmul_q_with(MatmulImpl impl, const QMatrix& W, TensorView<const float> x,
   LLM_CHECK(x.shape().rank() == 2 && y.shape().rank() == 2 && x.is_contiguous() && y.is_contiguous(),
             "matmul_q needs contiguous 2-D tensors");
   const std::size_t in = W.in(), out = W.out(), n = x.shape()[1];
-  LLM_CHECK(x.shape()[0] == in, "matmul_q: x width " + std::to_string(x.shape()[0]) + " != W input " + std::to_string(in));
+  LLM_CHECK(x.shape()[0] == in,
+            "matmul_q: x width " + std::to_string(x.shape()[0]) + " != W input " + std::to_string(in));
   LLM_CHECK(y.shape()[0] == out && y.shape()[1] == n, "matmul_q: y must be {" + std::to_string(out) + ", " +
-                                                          std::to_string(n) + "}, got " + y.shape().to_string());
-  LLM_CHECK(matmul_supported(impl), std::string("matmul kernel '") + matmul_name(impl) + "' is not supported on this CPU");
+                                                          std::to_string(n) + "}, got " +
+                                                          y.shape().to_string());
+  LLM_CHECK(matmul_supported(impl),
+            std::string("matmul kernel '") + matmul_name(impl) + "' is not supported on this CPU");
   const std::size_t nb = in / kQBlock;
   // quantize every token vector once (it's reused against every weight row)
   std::vector<BlockQ8_0> xq(checked_mul(n, nb));
   std::vector<float> xd(n * nb);
-  for (std::size_t t = 0; t < n; ++t) {
-    quantize_row_q8_0(x.row(t), xq.data() + t * nb, in);
-    for (std::size_t b = 0; b < nb; ++b) xd[t * nb + b] = fp16_to_fp32(xq[t * nb + b].d);
-  }
+  // per token, so a long prompt quantizes in parallel too (otherwise this serial step caps the scaling)
+  parallel_for(n, [&](std::size_t t0, std::size_t t1) {
+    for (std::size_t t = t0; t < t1; ++t) {
+      quantize_row_q8_0(x.row(t), xq.data() + t * nb, in);
+      for (std::size_t b = 0; b < nb; ++b) xd[t * nb + b] = fp16_to_fp32(xq[t * nb + b].d);
+    }
+  });
 
   const DotFn dot = pick(impl, W.type());
   // rows per tile: ~256 KiB of quantized weights, which stay in L2 while every token block uses them
   const std::size_t tile = std::max<std::size_t>(1, (256 * 1024) / W.row_bytes());
   float* yd = y.data();
-  for (std::size_t o0 = 0; o0 < out; o0 += tile) {
-    const std::size_t o1 = std::min(out, o0 + tile);
-    for (std::size_t t = 0; t < n; t += 4) {
-      const std::size_t kn = std::min<std::size_t>(4, n - t);
-      const BlockQ8_0* xs[4];
-      const float* xds[4];
-      for (std::size_t k = 0; k < kn; ++k) {
-        xs[k] = xq.data() + (t + k) * nb;
-        xds[k] = xd.data() + (t + k) * nb;
-      }
-      for (std::size_t o = o0; o < o1; ++o) {
-        float r[4];
-        dot(W.row(o), xs, xds, kn, nb, r);
-        for (std::size_t k = 0; k < kn; ++k) yd[(t + k) * out + o] = r[k];
-      }
-    }
-  }
+  // threads split the output rows (the quantized activations above are shared, read-only)
+  parallel_for(
+      out,
+      [&](std::size_t r0, std::size_t r1) {
+        for (std::size_t o0 = r0; o0 < r1; o0 += tile) {
+          const std::size_t o1 = std::min(r1, o0 + tile);
+          for (std::size_t t = 0; t < n; t += 4) {
+            const std::size_t kn = std::min<std::size_t>(4, n - t);
+            const BlockQ8_0* xs[4];
+            const float* xds[4];
+            for (std::size_t k = 0; k < kn; ++k) {
+              xs[k] = xq.data() + (t + k) * nb;
+              xds[k] = xd.data() + (t + k) * nb;
+            }
+            for (std::size_t o = o0; o < o1; ++o) {
+              float r[4];
+              dot(W.row(o), xs, xds, kn, nb, r);
+              for (std::size_t k = 0; k < kn; ++k) yd[(t + k) * out + o] = r[k];
+            }
+          }
+        }
+      },
+      16);
 }
 
 void matmul_q(const QMatrix& W, TensorView<const float> x, TensorView<float> y) {

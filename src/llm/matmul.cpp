@@ -22,6 +22,7 @@
 
 #include "llm/common.h"
 #include "llm/ops.h"
+#include "llm/threads.h"
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #define LLM_HAVE_AVX2_KERNEL 1
@@ -48,11 +49,11 @@ void check_shapes(TensorView<const float> W, TensorView<const float> x, TensorVi
   LLM_CHECK(W.is_contiguous() && x.is_contiguous() && y.is_contiguous(), "matmul needs contiguous tensors");
 }
 
-void matmul_reference(const float* W, const float* x, float* y, std::size_t in, std::size_t out,
-                      std::size_t n) {
+void matmul_reference(const float* W, const float* x, float* y, std::size_t in, std::size_t out, std::size_t n,
+                      std::size_t r0, std::size_t r1) {
   for (std::size_t t = 0; t < n; ++t) {
     const float* xt = x + t * in;
-    for (std::size_t o = 0; o < out; ++o) {
+    for (std::size_t o = r0; o < r1; ++o) {
       const float* w = W + o * in;
       float acc = 0.0f;
       for (std::size_t i = 0; i < in; ++i) acc += w[i] * xt[i];
@@ -174,16 +175,16 @@ template <float (*Dot1)(const float*, const float*, std::size_t),
           void (*Dot4)(const float*, const float*, const float*, const float*, const float*, std::size_t,
                        float*)>
 void matmul_blocked(const float* W, const float* x, float* y, std::size_t in, std::size_t out,
-                    std::size_t n) {
+                    std::size_t n, std::size_t r0, std::size_t r1) {  // output rows [r0, r1)
   if (n == 1) {  // decoding: matrix-vector, stream W once
-    for (std::size_t o = 0; o < out; ++o) y[o] = Dot1(W + o * in, x, in);
+    for (std::size_t o = r0; o < r1; ++o) y[o] = Dot1(W + o * in, x, in);
     return;
   }
   // Rows per tile: about 256 KiB of W, so a tile stays in L2 while all token blocks use it.
   const std::size_t tile = std::max<std::size_t>(1, (256 * 1024) / (in * sizeof(float)));
   const std::size_t n4 = n - n % 4;
-  for (std::size_t o0 = 0; o0 < out; o0 += tile) {
-    const std::size_t o1 = std::min(out, o0 + tile);
+  for (std::size_t o0 = r0; o0 < r1; o0 += tile) {
+    const std::size_t o1 = std::min(r1, o0 + tile);
     for (std::size_t t = 0; t < n4; t += 4) {
       const float* x0 = x + t * in;
       for (std::size_t o = o0; o < o1; ++o) {
@@ -248,14 +249,21 @@ void matmul_with(MatmulImpl impl, TensorView<const float> W, TensorView<const fl
   LLM_CHECK(matmul_supported(impl),
             std::string("matmul kernel '") + matmul_name(impl) + "' is not supported on this CPU");
   const std::size_t in = W.shape()[0], out = W.shape()[1], n = x.shape()[1];
+  const float *wd = W.data(), *xd = x.data();
+  float* yd = y.data();
+  // threads split the output rows: each row is still computed exactly as with one thread
+  parallel_for(
+      out,
+      [&](std::size_t r0, std::size_t r1) {
 #ifdef LLM_HAVE_AVX2_KERNEL
-  if (impl == MatmulImpl::Avx2) return matmul_blocked<dot1, dot4>(W.data(), x.data(), y.data(), in, out, n);
+        if (impl == MatmulImpl::Avx2) return matmul_blocked<dot1, dot4>(wd, xd, yd, in, out, n, r0, r1);
 #endif
 #ifdef LLM_HAVE_NEON_KERNEL
-  if (impl == MatmulImpl::Neon)
-    return matmul_blocked<dot1_neon, dot4_neon>(W.data(), x.data(), y.data(), in, out, n);
+        if (impl == MatmulImpl::Neon) return matmul_blocked<dot1_neon, dot4_neon>(wd, xd, yd, in, out, n, r0, r1);
 #endif
-  matmul_reference(W.data(), x.data(), y.data(), in, out, n);
+        matmul_reference(wd, xd, yd, in, out, n, r0, r1);
+      },
+      16);
 }
 
 void matmul(TensorView<const float> W, TensorView<const float> x, TensorView<float> y) {
